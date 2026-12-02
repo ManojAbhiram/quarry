@@ -21,13 +21,20 @@ it('saves a password field without browser persistence or automatic discovery', 
   expect(screen.getByText('se…ey')).toBeInTheDocument()
 })
 
-it('shows unavailable metadata honestly and permits deferred setup', async () => {
-  api.get.mockResolvedValue({ ...empty, has_key: true, provider: 'openai', revision: 'r1', verification: { message: 'Saved; unverified.' } })
-  api.post.mockResolvedValue({ ...empty, has_key: true, provider: 'openai', revision: 'r2', discovery_status: 'unavailable', verification: { state: 'verification_unsupported', message: 'Non-billable metadata policy has not been established.' } })
+it('saves model IDs for a provider without discovery', async () => {
+  const saved = { ...empty, has_key: true, provider: 'openai', revision: 'r1', providers: rolloutProviders }
+  api.get.mockResolvedValue(saved)
+  api.put.mockResolvedValue({ ...saved, ready: true, primary_model: 'gpt-4.1', fast_model: 'gpt-4.1-mini' })
+  const user = userEvent.setup()
   render(<AIConnectionSettings />)
-  await userEvent.click(await screen.findByRole('button', { name: 'Refresh models' }))
-  expect(await screen.findByText(/Non-billable metadata policy/)).toBeInTheDocument()
-  expect(screen.getByLabelText('Primary model')).toBeDisabled()
+  await user.type(await screen.findByRole('textbox', { name: 'Primary model' }), 'gpt-4.1')
+  await user.type(screen.getByRole('textbox', { name: 'Fast model (optional)' }), 'gpt-4.1-mini')
+  await user.click(screen.getByRole('button', { name: 'Save models' }))
+  expect(api.put).toHaveBeenCalledWith('/users/me/ai-connection', {
+    provider: 'openai', primary_model: 'gpt-4.1', fast_model: 'gpt-4.1-mini', revision: 'r1',
+  })
+  expect(await screen.findByText('Model selected')).toBeInTheDocument()
+  expect(api.post).not.toHaveBeenCalled()
 })
 
 it('disables unknown models and only saves selected eligible IDs', async () => {
@@ -66,14 +73,14 @@ it('reloads a stale connection without discarding a key drafted by the user', as
   expect(api.put).toHaveBeenLastCalledWith('/users/me/ai-connection', expect.objectContaining({ revision: 'r2', api_key: 'replacement-key' }))
 })
 
-it('defaults a new connection to a provider with discovery and explains deferred providers', async () => {
+it('explains how model selection works for the selected provider', async () => {
   api.get.mockResolvedValue({ ...empty, providers: rolloutProviders })
   const user = userEvent.setup()
   render(<AIConnectionSettings />)
   await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('openrouter'))
   expect(screen.getByText(/public catalogue without sending your API key/i)).toBeInTheDocument()
   await user.selectOptions(screen.getByLabelText('Provider'), 'openai')
-  expect(screen.getByText(/Model discovery is not yet enabled for this provider/i)).toBeInTheDocument()
+  expect(screen.getByText(/save your key, then enter a text model ID/i)).toBeInTheDocument()
 })
 
 it('finishes OpenRouter model setup without claiming key verification', async () => {

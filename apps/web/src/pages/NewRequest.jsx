@@ -20,6 +20,9 @@ const LEAD_COUNT_ERROR = `Enter a whole number between 1 and ${MAX_LEADS}.`
 const DIMENSION_KEYS = ['firmographic', 'technographic', 'team_structure', 'buying_signals', 'compliance', 'deployment_pref']
 
 const errorText = (err, fallback) => (err?.isNetworkError ? "Couldn't reach Quarry. Check your connection and try again." : err?.message || fallback)
+const normalizeWebsite = (value) => /^https?:\/\//i.test(value)
+  ? value.replace(/^https?/i, (scheme) => scheme.toLowerCase())
+  : `https://${value}`
 
 function InlineError({ children }) {
   return (
@@ -102,6 +105,7 @@ export default function NewRequest() {
   })
 
   // ICP state
+  const [generatedIntake, setGeneratedIntake] = useState(null)
   const [icpDimensions, setIcpDimensions] = useState({ firmographic: '', technographic: '', team_structure: '', buying_signals: '', compliance: '', deployment_pref: '' })
   const [editingCard, setEditingCard] = useState(null)
   const [editDraft, setEditDraft] = useState('')
@@ -121,9 +125,9 @@ export default function NewRequest() {
     return () => clearTimeout(timer)
   }, [launched, navigate])
 
-  // Load draft data if available
+  // Load a saved draft before this editor has generated its own intake.
   useEffect(() => {
-    if (!currentRequest) return
+    if (!currentRequest || generatedIntake?.requestId === requestId) return
     if (currentRequest.title) {
       const name = currentRequest.title.endsWith(' Lead Request') ? currentRequest.title.slice(0, -13) : currentRequest.title
       setProductName((prev) => prev || name)
@@ -162,33 +166,39 @@ export default function NewRequest() {
         if (hasValidIntake) setStep(2)
       }
     }
-  }, [currentRequest])
+  }, [currentRequest, generatedIntake, requestId])
 
-  const buildIntake = (extra = {}) => ({
-    product_name: productName || 'Generic Product',
-    product_category: details.productCategory || 'B2B SaaS',
-    one_liner: details.oneLiner || 'Enterprise software.',
-    deployment_model: details.deploymentModel || 'SaaS',
-    primary_value_prop: details.primaryValueProp || 'Core product value.',
-    pricing_model: details.pricingModel || 'Seat',
-    current_customers: details.currentCustomers || null,
-    existing_competitors: details.existingCompetitors || 'Generic alternatives',
+  const buildIntake = (source = {}) => ({
+    product_name: productName.trim() || source.product_name || 'Generic Product',
+    product_category: details.productCategory || source.product_category || 'B2B SaaS',
+    one_liner: details.oneLiner || source.one_liner || description.trim().slice(0, 120) || 'Enterprise software solution.',
+    deployment_model: details.deploymentModel || source.deployment_model || 'SaaS',
+    primary_value_prop: details.primaryValueProp || source.primary_value_prop || 'Core product features.',
+    pricing_model: details.pricingModel || source.pricing_model || 'Seat',
+    current_customers: details.currentCustomers || source.current_customers || null,
+    existing_competitors: details.existingCompetitors || source.existing_competitors || 'Generic alternatives',
     deal_size_acv: details.dealSizeAcv || '$20K–$50K ARR',
     target_geographies: (details.targetGeographies || []).join(', ') || 'India',
     request_goal: 'net-new pipeline',
-    product_description: details.productDescription || '',
-    ...extra,
+    product_description: [...new Set([
+      description.trim(), details.productDescription, source.product_description || source.one_liner,
+    ].filter(Boolean))].join('\n\n'),
+    num_leads: leadsValid ? leadsCount : 10,
   })
 
   const leadsCount = parseInt(numLeads, 10)
   const leadsValid = Number.isInteger(leadsCount) && leadsCount >= 1 && leadsCount <= MAX_LEADS && String(numLeads).trim() === String(leadsCount)
+  const reviewedIntake = generatedIntake && generatedIntake.requestId === requestId
+    ? generatedIntake.payload
+    : currentRequest?.product_intake
+  const buildReviewedIntake = () => ({ ...buildIntake(), ...reviewedIntake, num_leads: leadsValid ? leadsCount : 10 })
 
   const handleSaveDraft = async () => {
     if (!requestId || saving) return
     setSaving(true)
     try {
       await api.updateLeadRequest(requestId, {
-        product_intake: buildIntake({ num_leads: leadsValid ? leadsCount : 10 }),
+        product_intake: buildReviewedIntake(),
         icp_dimensions: icpDimensions,
         status: 'Draft',
       })
@@ -223,7 +233,7 @@ export default function NewRequest() {
   )
 
   const handleScrape = async () => {
-    if (scraping) return
+    if (scraping || loading) return
     if (!websiteUrlInput.trim()) {
       setErrors((e) => ({ ...e, website: 'Enter a URL to scrape.' }))
       return
@@ -232,8 +242,7 @@ export default function NewRequest() {
     setErrors((e) => ({ ...e, website: null }))
     try {
       const fd = new FormData()
-      let url = websiteUrlInput.trim()
-      if (!url.startsWith('http')) url = 'https://' + url
+      const url = normalizeWebsite(websiteUrlInput.trim())
       fd.append('urls', url)
       const result = await api.analyzeSource(fd)
       setScrapedUrls((prev) => [...prev, { url, summary: result?.one_liner || result?.primary_value_prop || '' }])
@@ -248,7 +257,7 @@ export default function NewRequest() {
           pricingModel: result.pricing_model || d.pricingModel,
           currentCustomers: result.current_customers || d.currentCustomers,
           existingCompetitors: result.existing_competitors || d.existingCompetitors,
-          productDescription: result.product_description || d.productDescription,
+          productDescription: result.product_description || result.one_liner || d.productDescription,
         }))
       }
       setWebsiteUrlInput('')
@@ -261,9 +270,10 @@ export default function NewRequest() {
 
   const handleGenerateIcp = async (e) => {
     e?.preventDefault?.()
-    if (loading) return
+    if (loading || scraping) return
+    const pendingWebsite = websiteUrlInput.trim()
     const next = {}
-    if (!productName.trim() && !description.trim() && scrapedUrls.length === 0 && uploadedFiles.length === 0) {
+    if (!productName.trim() && !description.trim() && !pendingWebsite && scrapedUrls.length === 0 && uploadedFiles.length === 0) {
       next.product = 'Enter a product name or a description.'
     }
     if (!leadsValid) next.numLeads = LEAD_COUNT_ERROR
@@ -274,32 +284,18 @@ export default function NewRequest() {
     setErrors({})
     setLoading(true)
     try {
-      // If files/description not yet analyzed, run analysis first
-      let extraData = {}
-      if ((description.trim() || uploadedFiles.length > 0) && !scrapedUrls.length) {
+      let source = {}
+      if (description.trim() || uploadedFiles.length > 0 || pendingWebsite) {
         const fd = new FormData()
         if (description.trim()) fd.append('description', description.trim())
+        if (pendingWebsite) fd.append('urls', normalizeWebsite(pendingWebsite))
         uploadedFiles.forEach((f) => fd.append('files', f))
-        const res = await api.analyzeSource(fd)
-        if (res) extraData = res
+        source = await api.analyzeSource(fd)
       }
-      const payload = {
-        product_name: productName.trim() || extraData.product_name || 'Generic Product',
-        product_category: details.productCategory || extraData.product_category || 'B2B SaaS',
-        one_liner: details.oneLiner || extraData.one_liner || description.slice(0, 120) || 'Enterprise software solution.',
-        deployment_model: details.deploymentModel || extraData.deployment_model || 'SaaS',
-        primary_value_prop: details.primaryValueProp || extraData.primary_value_prop || 'Core product features.',
-        pricing_model: details.pricingModel || extraData.pricing_model || 'Seat',
-        current_customers: details.currentCustomers || extraData.current_customers || null,
-        existing_competitors: details.existingCompetitors || extraData.existing_competitors || 'Generic alternatives',
-        deal_size_acv: details.dealSizeAcv || '$20K–$50K ARR',
-        target_geographies: (details.targetGeographies || []).join(', ') || 'India',
-        request_goal: 'net-new pipeline',
-        product_description: details.productDescription || extraData.description || '',
-        num_leads: leadsCount,
-      }
+      const payload = buildIntake(source)
       const icp = await api.generateStructuredIcp(payload, requestId)
       setIcpDimensions(icp)
+      setGeneratedIntake({ requestId, payload })
 
       if (requestId) {
         try {
@@ -365,7 +361,7 @@ export default function NewRequest() {
     setSubmitting(true)
     setErrors({})
     try {
-      await api.createRequest({ product_intake: buildIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 }, requestId)
+      await api.createRequest({ product_intake: buildReviewedIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 }, requestId)
       await refreshRequests()
       setLaunched(true)
     } catch (err) {
@@ -547,7 +543,7 @@ export default function NewRequest() {
                 <LaunchCostPanel
                   numLeads={leadsValid ? leadsCount : 10}
                   icpDimensions={icpDimensions}
-                  buildPayload={() => ({ product_intake: buildIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 })}
+                  buildPayload={() => ({ product_intake: buildReviewedIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 })}
                 />
 
                 <Reveal className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -607,7 +603,7 @@ export default function NewRequest() {
               )}
 
               {step === 1 ? (
-                <Button id="generate-icp-btn" loading={loading} onClick={handleGenerateIcp}>
+                <Button id="generate-icp-btn" loading={loading} disabled={scraping} onClick={handleGenerateIcp}>
                   {loading ? 'Generating ICP…' : 'Generate ICP'}
                   {!loading && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
                 </Button>

@@ -317,6 +317,6 @@ Webhook events: `outreach.reply`, `outreach.bounce`, `outreach.unsubscribe`, `si
 | `P3_SCHEDULER`, `P3_SCHEDULER_INTERVAL` | no | true, 60 | Periodic job scheduler |
 | `OUTREACH_POSTAL_ADDRESS` | for sending | placeholder | Footer sender address |
 | `OUTREACH_BOUNCE_PAUSE_THRESHOLD`, `OUTREACH_BOUNCE_MIN_SAMPLE` | no | 0.02, 20 | Mailbox auto-pause |
-| `CLAUDE_BATCH_SCORING` | no | false | Optional batch scoring; requires the owner's Anthropic connection and selected fast/primary model. New Anthropic model setup remains deferred |
+| `CLAUDE_BATCH_SCORING` | no | false | Optional batch scoring. Requires the owner's Anthropic connection and selected fast or primary model |
 
 The root `.env.production.example` documents deployment settings. Serper and AI credentials are stored per account, not configured through operator environment variables. See [Personal API Connections](../user-api-connections.md) for the setup sequence and metadata restrictions.

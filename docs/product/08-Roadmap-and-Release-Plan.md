@@ -16,7 +16,7 @@ The foundation, data trust, outreach, and growth modules are implemented, with k
 comply. The security fixes from the business audit are done, including the SSRF guard with DNS pinning, the MX check
 and the extension of the guard to every outbound fetcher.
 
-Personal API connections and a six-stop new-account introduction are also implemented. OpenRouter supports anonymous model discovery and model selection; setup for the other five AI providers remains deferred. Credential save and tour progression never trigger search or generation.
+Personal API connections and a six-stop new-account introduction are also implemented. OpenRouter supports anonymous model discovery. The other five AI providers support manual model entry. Saving credentials and progressing through the tour never trigger search or generation.
 
 Validation remains incomplete: customer interviews and extraction accuracy measurements are pending. Automated coverage of live-service paths uses mocks. The
 remaining work is therefore mostly verification, legal review and validation, not new features.
@@ -29,7 +29,7 @@ remaining work is therefore mostly verification, legal review and validation, no
 | **2 Data trust and compliance** | Four-state email status with dates; pluggable verifier; provenance; provider usage estimates and sample run; suppression ledger, opt-out, erasure, audit log, retention, region flag | Done |
 | **3 Features** | Outreach (SMTP and IMAP, sequences, caps, warmup, auto-pause, unsubscribe, DNS preflight); webhooks, API keys; signals and saved-search alerts; waterfall enrichment; batch AI scoring | Done |
 | **4 Growth** | Organizations and roles, sharing, usage reporting, HubSpot, background CRM pushes | Done |
-| **Personal connections and introduction** | Account-owned encrypted Serper/AI credentials, direct adapters, primary/fast models, owner-scoped background work, six-stop introduction | Implemented; OpenRouter setup enabled; five providers deferred |
+| **Personal connections and introduction** | Account-owned encrypted Serper/AI credentials, direct adapters, primary/fast models, owner-scoped background work, six-stop introduction | Implemented for all six supported providers |
 | **Hardening** | Scraper SSRF guard, guard on all fetchers, DNS-rebinding fix, MX check, mailbox test, async invites, toasts, sticky dialog footer | Done |
 
 # 3. Open work

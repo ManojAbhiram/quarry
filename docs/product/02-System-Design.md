@@ -241,7 +241,7 @@ through the `CrmConnector` interface and records per-lead sync status (`queued`,
 
 Account settings stores encrypted Serper credentials and one AI connection per user. `services/ai_providers.py` owns the fixed provider origins, protocol adapters, capability evidence, and metadata policies. `services/connections.py` binds the authenticated account's connection to the current task and reloads the owner configuration for background work; context is cleared when the task finishes.
 
-Saving a key makes no provider call. OpenRouter model refresh reads the anonymous public catalogue without the saved key, cookies, redirects, or authenticated retry. Users select discovered eligible primary and optional fast models. Authenticated discovery and credential verification remain disabled for all six providers; model setup for the other five is deferred. Public discovery establishes neither valid credentials nor model entitlement. Explicit AI work uses one inference attempt; durable jobs can separately retry failed work.
+Saving a key makes no provider call. OpenRouter model refresh reads the anonymous public catalogue without the saved key, cookies, redirects, or authenticated retry. Users select eligible primary and optional fast models. For the other five providers, users enter the model IDs directly. Authenticated discovery and credential verification remain disabled for all six providers. Public discovery establishes neither valid credentials nor model entitlement. Explicit AI work uses one inference attempt. Durable jobs can retry failed work separately.
 
 New password and Google accounts receive a six-stop introduction hosted in `Layout`. Account-owned progress and revision checks preserve resume, completion, and dismissal across sessions. Existing accounts remain ineligible. The introduction makes no provider calls and creates no requests. See [Personal API Connections](../user-api-connections.md) and [Provider Metadata Policy](../provider-metadata-policy.md).
 
@@ -392,7 +392,7 @@ then the single-process job worker.
 | Area | Technology |
 |---|---|
 | Backend | Python 3.12+ (CI uses 3.13), FastAPI, uvicorn, Pydantic, async SQLAlchemy, aiosqlite |
-| AI | Direct HTTP adapters for OpenAI, Anthropic, Gemini, Groq, OpenRouter, and DeepSeek. OpenRouter model setup is enabled; other providers are deferred. Optional Anthropic batch scoring uses the owner's selected model and connection |
+| AI | Direct HTTP adapters for OpenAI, Anthropic, Gemini, Groq, OpenRouter, and DeepSeek. Model setup uses the OpenRouter catalogue or manual model IDs for the other providers. Optional Anthropic batch scoring uses the owner's selected model and connection |
 | Scraping | httpx, BeautifulSoup, optional Playwright |
 | Search | Serper |
 | Crypto | `cryptography` Fernet, JWT, SHA-256 |
