@@ -90,7 +90,7 @@ export default function CompetitorsPanel({ competitors, isRunning, requestId }) 
         <p className="mt-1 max-w-sm text-sm text-muted">Competitors appear here when the run finishes this step.</p>
       </div>
     ) : (
-      <div className="rounded-lg border border-line bg-surface"><EmptyState icon={Compass} title="No competitors found" description="This run did not return a competitor analysis." /></div>
+      <div className="rounded-lg border border-line bg-surface"><EmptyState icon={Compass} title="No competitors found" description="This run found no close substitutes for the offering." /></div>
     )
   }
 

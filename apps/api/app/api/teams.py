@@ -197,7 +197,7 @@ async def unshare(resource_type: str, resource_id: str, ctx: OrgContext = Depend
 async def shared_requests(ctx: OrgContext = Depends(org_member("viewer"))):
     ids = [s["resource_id"] for s in await store.list_shares(ctx.org_id, "request")]
     docs = [d for d in [await TABLES["requests"].get(_id=i) for i in ids] if d]
-    enrich = await _fetch_enrich_map([d["_id"] for d in docs]) if docs else {}
+    enrich = await _fetch_enrich_map(docs)
     return {"requests": [request_to_out(d, enrich.get(d["_id"], {})).model_dump() for d in docs]}
 
 
@@ -208,7 +208,7 @@ async def shared_request(request_id: str, ctx: OrgContext = Depends(org_member("
     doc = await TABLES["requests"].get(_id=request_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Request not found")
-    enrich = await _fetch_enrich_map([request_id])
+    enrich = await _fetch_enrich_map([doc])
     return request_to_out(doc, enrich.get(request_id, {})).model_dump()
 
 

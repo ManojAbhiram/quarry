@@ -123,6 +123,26 @@ describe('LeadRequests', () => {
     expect(set).toHaveBeenCalledWith('x')
   })
 
+  it.each([
+    ['Healthy run', 'Completed', '/request/a'],
+    ['Waiting', 'Pending', '/request/f'],
+    ['Half typed', 'Draft', '/request/e/intake'],
+    ['Company draft', 'Draft', '/request/direct/companies'],
+  ])('opens %s when its status badge is clicked', async (title, status, path) => {
+    setup({ requests: [...REQUESTS, { ...base, id: 'direct', title: 'Company draft', status: 'Draft', request_type: 'direct_companies' }] })
+    await screen.findByText(title)
+    await userEvent.click(within(row(title)).getByText(status))
+    expect(screen.getByTestId('where').textContent).toBe(path)
+  })
+
+  it('copies a request ID without opening the row', async () => {
+    const user = userEvent.setup()
+    setup()
+    await user.click(await screen.findByRole('button', { name: 'Copy ID of Healthy run' }))
+    expect(await navigator.clipboard.readText()).toBe('a')
+    expect(screen.queryByTestId('where')).toBeNull()
+  })
+
   describe('delete', () => {
     const open = async () => {
       await screen.findByText('Healthy run')

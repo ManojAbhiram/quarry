@@ -21,23 +21,8 @@ function getSectionText(section) {
   return ''
 }
 
-function splitTitleCandidates(text) {
-  return text
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-    .flatMap(line => {
-      const payload = line.replace(/^[•\-\*\d\.\s]+/, '').trim()
-      const pieces = payload.split(/,|\/|;|\band\b|\bor\b|\||&/i)
-      return pieces.map(piece => piece.trim()).filter(Boolean)
-    })
-}
-
 function cleanPersonaTitle(title) {
   return String(title || '')
-    .replace(/^(decision makers?|buyer titles?|target titles?|target roles?|personas?|roles?|titles?)\s*:\s*/i, '')
-    .replace(/^(for|from)\s+(the\s+)?(team structure|icp)\s*:\s*/i, '')
-    .replace(/^[•\-\*\d\.\s]+/, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -52,15 +37,12 @@ function isBroadPersona(label) {
 
 export function extractPersonaOptions(icpDimensions) {
   const teamStructureText = getSectionText(icpDimensions?.team_structure)
-  const explicitLines = teamStructureText
+  const rawCandidates = teamStructureText
     .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(line => /decision maker|buyer title|target title|target role|persona|role|champion|influencer|user/i.test(line))
-
-  const rawCandidates = [
-    ...splitTitleCandidates(explicitLines.join('\n')),
-    ...splitTitleCandidates(teamStructureText),
-  ]
+    .flatMap((line) => {
+      const field = line.match(/^\s*[•*\-\d.\s]*\*{0,2}(?:decision[- ]makers?(?: titles?)?|buyer titles?|target (?:roles?|titles?)|personas?)\*{0,2}\s*:\s*\*{0,2}(.+)/i)
+      return field ? field[1].split(/[,;/|]/) : []
+    })
 
   const normalized = []
   const seen = new Set()
@@ -101,10 +83,6 @@ export function classifyPersonaLabel(title, personaOptions = []) {
     return 'Technical Champion'
   }
 
-  if (explicitOptions.length > 0) {
-    return explicitOptions[0]
-  }
-
   return 'Influencer'
 }
 
@@ -135,14 +113,6 @@ export function getConfidenceBadgeMeta(contact) {
   if (Array.isArray(contact?.recent_posts) && contact.recent_posts.length > 0) score += 5
 
   score = clamp(score, 0, 100)
-
-  if (score >= 85) {
-    return {
-      label: 'Verified',
-      className: 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border border-emerald-100/50',
-      score,
-    }
-  }
 
   if (score >= 70) {
     return {

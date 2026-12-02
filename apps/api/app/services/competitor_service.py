@@ -4,7 +4,7 @@ from datetime import datetime
 from fastapi import HTTPException
 
 from app.db.competitors import insert_competitors_request
-from app.services.product_similarity import run_similarity_pipeline
+from app.services.product_similarity import qualified_competitors, run_similarity_pipeline
 from app.services.connections import bind_owner, require_connection
 
 logger = logging.getLogger("app.services.competitor_service")
@@ -30,7 +30,7 @@ async def get_competitors(request_id: str, user_id: str) -> dict:
     if not analysis:
         raise HTTPException(status_code=404, detail="No competitor data found for this request_id")
 
-    competitors = await list_competitors_for_analysis(analysis["_id"])
+    competitors = qualified_competitors(await list_competitors_for_analysis(analysis["_id"]))
 
     # Strip internal fields
     for c in competitors:

@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from typing import Any, List,Dict
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -12,6 +13,7 @@ from app.services.connections import complete, ConnectionRequired
 from app.schemas.leads import SearchQueryList
 from app.schemas.request_intake import ConsistencyCheckResponse, StructuredICP
 from app.core.config import settings
+from app.core.discovery_quality import match_score
 from app import usage
 
 logger = logging.getLogger("app.services.llm")
@@ -304,6 +306,9 @@ async def generate_sales_queries(context: dict) -> list[str]:
         IMPORTANT:
         We only need to discover relevant company domains.
         We are NOT trying to collect contact data at this stage.
+        Search for organizations that would buy the offering described in the ICP.
+        Do not use filetype: or ext:. Avoid papers, courses, and topical searches
+        that mention the seller's service without identifying a potential buyer.
 
         Your task is to generate a SMALL but HIGHLY STRATEGIC set of searches that maximize probability of discovering relevant company websites.
 
@@ -668,6 +673,7 @@ def _build_missing_fields_prompt(structured_data: dict, context: dict, url: str,
     semantic_fields = {
         "description": "1–2 sentence summary of what this company does",
         "buying_signals": "signals this company may need the product (pain points, growth, hiring)",
+        "buyer_evidence": "One short, verbatim excerpt showing a concrete reason this company may need the offering, or null.",
         "match_score": "integer 0–100: ICP fit score",
         "match_explanation": "A clear, compelling explanation (1-2 sentences) of exactly why this lead is a strong or partial match for the product/service and ICP described in the context, highlighting key alignment points.",
     }
@@ -733,6 +739,10 @@ Return null for any field not clearly found in the text — do NOT fabricate.
    STEP C: Compare. Is this company a POTENTIAL BUYER of the product described in the ICP? Score accordingly.
    Do NOT use a flat default score. Reason from the evidence before choosing a number.
 3. **No Hallucinations**: Do NOT invent contact info. The `description` must sum up what the lead company does based strictly on page text—do NOT copy the ICP (which describes the seller). Set to null if not found.
+4. **Evidence of demand**: Shared keywords are not evidence of a fit. Reject journals and course pages.
+   When the seller provides services, distinguish likely customers from vendors selling the same services.
+   To score 55 or higher, quote an excerpt from the page text about this company that supports its need.
+   Keep statements from the ICP out of the evidence.
 
 {fields_json}
 
@@ -815,6 +825,11 @@ async def extract_lead_from_page(
                 merged[k] = v  # structured extraction always wins
 
         merged["source_url"] = url
+        evidence = " ".join(str(merged.get("buyer_evidence") or "").casefold().split())
+        if evidence and evidence in " ".join(page_text.casefold().split()):
+            merged["buying_signals"] = merged["buyer_evidence"]
+        elif match_score(merged) >= 55:
+            merged["match_score"] = 54
         return merged
 
     except Exception as exc:
@@ -1181,22 +1196,40 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
     if not results:
         return []
 
-    # Clean results: limit to LinkedIn profile links
+    def profile_key(url: str) -> str:
+        try:
+            parsed = urlsplit(str(url).strip())
+            host = parsed.hostname or ""
+        except ValueError:
+            return ""
+        path = parsed.path.rstrip("/").lower()
+        if (parsed.scheme == "https" and (host == "linkedin.com" or host.endswith(".linkedin.com"))
+                and re.fullmatch(r"/in/[^/]+", path)):
+            return path
+        return ""
+
+    def normalize_evidence(text: str) -> str:
+        return " ".join(re.findall(r"\w+", str(text).casefold()))
+
+    company = normalize_evidence(company_name)
+    if not company:
+        return []
+
     clean_results = []
     for item in results:
         url = item.get("url") or item.get("link") or ""
-        if "linkedin.com/in/" in url.lower():
-            clean_results.append({
-                "title": item.get("title", ""),
-                "link": url,
-                "snippet": item.get("snippet", "")
-            })
+        title = item.get("title") or ""
+        snippet = item.get("snippet") or ""
+        evidence = normalize_evidence(f"{title} {snippet}")
+        if profile_key(url) and f" {company} " in f" {evidence} ":
+            clean_results.append({"title": title, "link": url, "snippet": snippet})
+        if len(clean_results) == 6:
+            break
 
     if not clean_results:
         return []
 
-    # Take only the top 6 LinkedIn results to stay highly relevant and fast
-    clean_results = clean_results[:6]
+    profiles = {profile_key(result["link"]): result for result in clean_results}
 
     system_prompt = (
         "Extract CURRENT decision-makers from Google Search results for a specific company. "
@@ -1207,7 +1240,7 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         f"LinkedIn Search Results:\n{_fence('json', json.dumps(clean_results, indent=2, ensure_ascii=False))}\n\n"
         "Extract CURRENT employees at this company. For each person provide:\n"
         "- name: full name\n"
-        "- title: CURRENT job title at this company\n"
+        "- title: CURRENT job title at this company, using the wording in the result\n"
         "- linkedin_url: valid LinkedIn URL from the results\n"
         "- snippet: brief context (optional)\n\n"
         "EXCLUDE former/past employees (signals: 'former', 'ex-', 'previously at', "
@@ -1231,7 +1264,15 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
 
     validated = []
     for dm in dms:
-        if not (dm.get("name") and dm.get("title") and dm.get("linkedin_url")):
+        if not isinstance(dm, dict) or not (dm.get("name") and dm.get("title") and dm.get("linkedin_url")):
+            continue
+        source = profiles.get(profile_key(dm["linkedin_url"]))
+        if not source:
+            continue
+        evidence = f" {normalize_evidence(source['title'] + ' ' + source['snippet'])} "
+        name = normalize_evidence(dm["name"])
+        title = normalize_evidence(dm["title"])
+        if not name or not title or f" {name} " not in evidence or f" {title} " not in evidence:
             continue
         title_lower = str(dm.get("title", "")).lower()
         snippet_lower = str(dm.get("snippet", "")).lower()
@@ -1242,7 +1283,7 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         validated.append({
             "name": str(dm["name"]).strip(),
             "title": str(dm["title"]).strip(),
-            "linkedin_url": str(dm["linkedin_url"]).strip(),
+            "linkedin_url": source["link"],
             "snippet": str(dm.get("snippet", "")).strip() or None
         })
     return validated

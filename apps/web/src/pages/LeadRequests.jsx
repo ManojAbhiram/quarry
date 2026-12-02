@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
+import { Link, useNavigate, useLocation } from 'react-router-dom'
 import clsx from 'clsx'
 import { Search, Copy, Trash2, ChevronLeft, ChevronRight, ArrowRight, Loader2, FileEdit, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { useLeads } from '../context/LeadContext'
@@ -161,17 +161,6 @@ export default function LeadRequests() {
   const capture = useFlip(pageRef, [visible.map((r) => r.id).join()])
   useStaggerIn(pageRef, { selector: '[data-reveal], [data-row]', dependencies: [loadState === 'ready'] })
 
-  const open = (req) => {
-    const status = (req.status || 'Pending').toLowerCase()
-    if (status === 'draft' || status === 'pending') {
-      // Direct-companies requests use a dedicated workflow, not the ICP intake wizard.
-      if (req.request_type === 'direct_companies') navigate(status === 'draft' ? `/request/${req.id}/companies` : `/request/${req.id}`)
-      else navigate(`/request/${req.id}/intake`)
-    } else {
-      navigate(`/request/${req.id}`)
-    }
-  }
-
   const copyId = async (req) => {
     try {
       await navigator.clipboard.writeText(req.id)
@@ -304,12 +293,24 @@ export default function LeadRequests() {
               {visible.map((req, i) => {
                 const note = describe(req)
                 const title = req.title || 'Untitled'
+                const requestPath = `/request/${req.id}`
+                const destination = req.status?.toLowerCase() === 'draft'
+                  ? `${requestPath}/${req.request_type === 'direct_companies' ? 'companies' : 'intake'}`
+                  : requestPath
                 return (
-                  <li key={req.id} data-flip-id={req.id} data-row className={clsx(GRID, 'flex flex-col gap-2 px-4 py-3 transition-[background-color,box-shadow] duration-200 hover:bg-primary-50/60 hover:shadow-soft dark:hover:bg-primary-950/30 lg:py-3', i > 0 && 'border-t border-line')}>
+                  <li
+                    key={req.id}
+                    data-flip-id={req.id}
+                    data-row
+                    className={clsx(GRID, 'flex cursor-pointer flex-col gap-2 px-4 py-3 transition-[background-color,box-shadow] duration-200 hover:bg-primary-50/60 hover:shadow-soft dark:hover:bg-primary-950/30 lg:py-3', i > 0 && 'border-t border-line')}
+                    onClick={(event) => {
+                      if (!event.target.closest('a, button')) navigate(destination)
+                    }}
+                  >
                     <div className="min-w-0">
-                      <button type="button" title={title} onClick={() => open(req)} className="block w-full min-w-0 truncate rounded text-left text-sm font-bold tracking-tight text-ink hover:text-primary-700 dark:hover:text-primary-300">
+                      <Link to={destination} title={title} className="block w-full min-w-0 truncate rounded text-left text-sm font-bold tracking-tight text-ink hover:text-primary-700 dark:hover:text-primary-300">
                         {title}
-                      </button>
+                      </Link>
                       {note.text && (
                         <p
                           title={note.text}
@@ -339,9 +340,9 @@ export default function LeadRequests() {
                     </span>
                     <span className="hidden text-xs text-muted lg:block">{req.updated_at || req.date || '—'}</span>
                     <div className="flex items-center gap-1 lg:justify-end">
-                      <button type="button" aria-label={`Open ${title}`} title="Open" onClick={() => open(req)} className={ICON_BUTTON}>
+                      <Link to={destination} aria-label={`Open ${title}`} title="Open" className={ICON_BUTTON}>
                         <ArrowRight aria-hidden="true" className="h-4 w-4" />
-                      </button>
+                      </Link>
                       <button type="button" aria-label={`Copy ID of ${title}`} title="Copy ID" onClick={() => copyId(req)} className={ICON_BUTTON}>
                         <Copy aria-hidden="true" className="h-4 w-4" />
                       </button>

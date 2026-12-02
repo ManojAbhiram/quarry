@@ -18,6 +18,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 from bs4 import BeautifulSoup
 
+from app.core.discovery_quality import is_non_company_page, match_score
 from app.core.url_guard import GuardedAsyncClient
 from app.db.competitors import create_competitor_run, update_competitor_run_status
 from app.services.llm import _llm_json_completion
@@ -51,7 +52,9 @@ async def generate_competitor_queries(product_description: str) -> list[str]:
         You are a search query generation engine for a B2B competitor discovery pipeline.
 
         Your task is to generate Google search queries that retrieve REAL COMPANY WEBSITES
-        offering products similar to the described product.
+        offering a substitutable product or service to the same buyers.
+        Match the offering type: for a consultancy, search for firms selling the same
+        services; for software, search for competing software.
 
         IMPORTANT:
         The product/company may be:
@@ -364,10 +367,6 @@ async def classify_and_filter_standalones(items: list[dict]) -> list[dict]:
     for chunk_idx, (chunk, result) in enumerate(zip(chunks, batch_results, strict=False)):
         if isinstance(result, Exception):
             logger.warning("Classification chunk %d failed: %s", chunk_idx, result)
-            # Conservative fallback: include all on failure
-            for item in chunk:
-                item["site_type"] = "standalone"
-                standalone_items.append(item)
             continue
 
         type_map = {
@@ -442,11 +441,11 @@ def filter_non_company_standalones(items: list[dict]) -> list[dict]:
         title = (item.get("title") or "").lower()
         domain = _extract_domain(url)
 
-        if any(bd in domain for bd in _BLOG_DOMAINS):
+        if is_non_company_page(url) or any(domain == bd or domain.endswith(f".{bd}") for bd in _BLOG_DOMAINS):
             dropped += 1
             continue
 
-        if any(pat in url for pat in _BLOG_URL_PATH_PATTERNS):
+        if any(pat in urlparse(url).path for pat in _BLOG_URL_PATH_PATTERNS):
             dropped += 1
             continue
 
@@ -498,11 +497,12 @@ TARGET PRODUCT DESCRIPTION:
 COMPANIES TO EVALUATE:
 {json.dumps(items_data, indent=2)}
 
-Score each company's similarity/competitiveness to the target product.
+Score whether a buyer could choose each company's offering instead of the target.
 
 SCORING GUIDE:
 - 85-100: Direct competitor — nearly identical product, same use case and market
-- 65-84:  Strong overlap — same market, meaningful feature overlap
+- 75-84:  Credible substitute — same buyer, core use case, and type of offering
+- 65-74:  Adjacent vendor — meaningful overlap without clear substitutability
 - 45-64:  Partial overlap — related space, some shared features
 - 20-44:  Weak overlap — tangentially related
 - 0-19:   Unrelated or insufficient information to judge
@@ -511,6 +511,8 @@ RULES:
 - Score EVERY item in the list; do not skip any id
 - Base scoring only on title + snippet — do not assume knowledge not in the data
 - If title/snippet give insufficient signal, score 0-15 and state that in reason
+- Score below 75 for tools used by a service provider, service providers using the target
+  software, companies with a different buyer, and shared buzzwords without evidence of substitution.
 - reason must be one concise sentence
 
 Return ONLY valid JSON:
@@ -1028,16 +1030,28 @@ def _make_fallback_doc(item: dict) -> dict:
     }
 
 
+def qualified_competitors(items: list[dict]) -> list[dict]:
+    qualified = []
+    seen = set()
+    for item in filter_non_company_standalones(sorted(items, key=match_score, reverse=True)):
+        domain = _extract_domain(item.get("url") or "")
+        if not domain or domain in seen or not 75 <= match_score(item) <= 100 or not item.get("reason"):
+            continue
+        seen.add(domain)
+        qualified.append(item)
+    return qualified
+
+
 async def enrich_and_store_competitors(
     scored_results: list[dict],
     request_id: str,
 ) -> list[dict]:
     """
-    Filter scored results (match_score > 40), enrich each with icon / location /
+    Enrich credible substitutes with icon / location /
     description / G2 rating / Capterra rating, then store the entire enriched list
     as a single document in competitor_test (keyed by request_id).
     """
-    filtered = [r for r in scored_results if r.get("match_score", 0) > 40]
+    filtered = qualified_competitors(scored_results)
 
     if not filtered:
         logger.info("[enrich] No companies above score threshold")
