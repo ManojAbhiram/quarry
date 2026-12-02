@@ -99,6 +99,83 @@ describe('NewRequest step 1', () => {
     expect(api.updateLeadRequest).toHaveBeenCalledWith('r1', expect.objectContaining({ status: 'Draft' }))
   })
 
+  it('keeps a typed description through generation and launch', async () => {
+    const description = 'Dispatch software for commercial solar installers with regional field crews.'
+    api.analyzeSource.mockResolvedValue({ product_category: 'Field service software' })
+    api.generateStructuredIcp.mockResolvedValue(ICP)
+    api.createRequest.mockResolvedValue({})
+    setup()
+    await userEvent.type(screen.getByLabelText(/product description/i), description)
+    await userEvent.click(generateButton())
+    await screen.findByRole('heading', { name: /icp definition/i })
+    const intake = api.generateStructuredIcp.mock.calls[0][0]
+    expect(intake.product_description).toBe(description)
+    await userEvent.click(screen.getByRole('button', { name: /find matching companies/i }))
+    expect(api.createRequest).toHaveBeenCalledWith(expect.objectContaining({ product_intake: intake }), 'r1')
+  })
+
+  it('uses the website URL when generating directly from the Website tab', async () => {
+    api.analyzeSource.mockResolvedValue({ product_description: 'Dispatch for solar installers' })
+    api.generateStructuredIcp.mockResolvedValue(ICP)
+    setup()
+    expect(screen.getByText('Step 1 of 2')).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Request steps' })).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: 'Website' }))
+    await userEvent.type(screen.getByLabelText('Website URL'), 'example.com')
+    await userEvent.click(generateButton())
+    await screen.findByRole('heading', { name: /icp definition/i })
+    expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
+    expect(api.analyzeSource.mock.calls[0][0].get('urls')).toBe('https://example.com')
+    expect(api.generateStructuredIcp).toHaveBeenCalledWith(expect.objectContaining({
+      product_description: 'Dispatch for solar installers',
+    }), 'r1')
+  })
+
+  it('uses the edited description after the saved draft refreshes', async () => {
+    api.analyzeSource.mockResolvedValue({ product_category: 'Field service software' })
+    api.generateStructuredIcp.mockResolvedValue(ICP)
+    setup()
+    api.updateLeadRequest.mockImplementation(async (_id, draft) => {
+      leads.requests = [{ ...leads.requests[0], ...draft }]
+      return {}
+    })
+    const input = screen.getByLabelText(/product description/i)
+    await userEvent.type(input, 'Original product details')
+    await userEvent.click(generateButton())
+    await screen.findByRole('heading', { name: /icp definition/i })
+    await userEvent.click(screen.getByRole('button', { name: /modify inputs/i }))
+    const editedInput = screen.getByLabelText(/product description/i)
+    await userEvent.clear(editedInput)
+    await userEvent.type(editedInput, 'Updated product details')
+    await userEvent.click(generateButton())
+    await screen.findByRole('heading', { name: /icp definition/i })
+    expect(api.generateStructuredIcp).toHaveBeenLastCalledWith(expect.objectContaining({
+      product_description: 'Updated product details',
+    }), 'r1')
+  })
+
+  it('uses an uploaded document alongside a previously scraped website', async () => {
+    api.analyzeSource
+      .mockResolvedValueOnce({ product_description: 'Dispatch for solar installers' })
+      .mockResolvedValueOnce({ product_description: 'Supports regional field crews' })
+    api.generateStructuredIcp.mockResolvedValue(ICP)
+    setup()
+    await userEvent.click(screen.getByRole('tab', { name: 'Website' }))
+    await userEvent.type(screen.getByLabelText('Website URL'), 'example.com')
+    await userEvent.click(screen.getByRole('button', { name: 'Scrape' }))
+    await screen.findByText('https://example.com')
+    await userEvent.click(screen.getByRole('tab', { name: 'Documents' }))
+    const file = new File(['Supports regional field crews'], 'product.txt', { type: 'text/plain' })
+    await userEvent.upload(screen.getByLabelText('Choose documents'), file)
+    expect(screen.getByText(file.name)).toBeInTheDocument()
+    await userEvent.click(generateButton())
+    await screen.findByRole('heading', { name: /icp definition/i })
+    expect(api.analyzeSource.mock.calls[1][0].getAll('files')).toEqual([file])
+    const intake = api.generateStructuredIcp.mock.calls[0][0]
+    expect(intake.product_description).toContain('Dispatch for solar installers')
+    expect(intake.product_description).toContain('Supports regional field crews')
+  })
+
   it('shows loading on the button and blocks a second click while generating', async () => {
     let finish
     api.generateStructuredIcp.mockReturnValue(new Promise((r) => (finish = r)))

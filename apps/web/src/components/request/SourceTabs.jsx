@@ -181,7 +181,9 @@ export default function SourceTabs({
             className="rounded-xl border border-dashed border-line p-6 text-center"
             onDrop={(e) => {
               e.preventDefault()
-              if (!disabled) onFilesChange((prev) => [...prev, ...Array.from(e.dataTransfer.files)])
+              if (disabled) return
+              const files = Array.from(e.dataTransfer.files)
+              onFilesChange((prev) => [...prev, ...files])
             }}
             onDragOver={(e) => e.preventDefault()}
           >
@@ -191,10 +193,12 @@ export default function SourceTabs({
               aria-label="Choose documents"
               accept=".txt,.pdf,.docx,.pptx"
               multiple
+              disabled={disabled}
               className="sr-only"
               tabIndex={-1}
               onChange={(e) => {
-                onFilesChange((prev) => [...prev, ...Array.from(e.target.files)])
+                const files = Array.from(e.target.files)
+                onFilesChange((prev) => [...prev, ...files])
                 e.target.value = ''
               }}
             />

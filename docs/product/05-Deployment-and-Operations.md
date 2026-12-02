@@ -33,7 +33,7 @@ duplicate runs and write contention. The Dockerfile starts uvicorn with a single
 |---|---|
 | Docker and docker compose | Production-like run |
 | Each user's personal Serper API key | Search; configured in Account settings after sign-in |
-| Each user's AI connection and selected primary model | AI work; OpenRouter model setup is available, while setup for five other providers is deferred |
+| Each user's AI connection and selected primary model | AI work with any of the six supported providers |
 | A domain and a TLS-terminating reverse proxy or load balancer | Cookies are `Secure` over https; nginx here listens on plain HTTP |
 | An SMTP account for system email | Password reset and team invites |
 | Optional: Google OAuth client, HubSpot app, Hunter/Snov/PDL keys | Google sign-in, CRM, waterfall enrichment |
@@ -73,7 +73,7 @@ curl http://localhost:8000/api/health            # expect 200
 On first start the API creates the database, applies schema migrations, registers job handlers, starts the worker and
 scheduler, and marks orphaned `Pending` requests as failed (except those with a queued job).
 
-After signing in, configure the account's personal Serper key and AI connection before research. For OpenRouter, save the key, explicitly refresh models, select primary/optional fast models, and save the choices. Saving keys makes no provider call. Catalogue success does not verify the key or model access. See [Personal API Connections](../user-api-connections.md).
+After signing in, configure the account's personal Serper key and AI connection before research. Save the provider key, then select models from the OpenRouter catalogue or enter model IDs for the other five providers. Saving keys makes no provider call. See [Personal API Connections](../user-api-connections.md).
 
 Put TLS in front: point your proxy at port 8080 and forward `X-Forwarded-Proto`. Do not expose 8080 or 8000 directly
 to the internet.
@@ -213,7 +213,7 @@ The LLM call failed or returned unparsable output. The lead is kept with a reaso
 * [ ] Backups scheduled and a restore tested
 * [ ] Retention purge scheduled
 * [ ] Monitoring and uptime checks in place
-* [ ] Account setup tested: encrypted personal keys, OpenRouter discovery/model selection, new-account introduction, and deferred-provider notices
+* [ ] Test account setup, including encrypted keys, OpenRouter discovery, manual model entry, and the new-account introduction
 * [ ] End-to-end run with real keys: pipeline, verification providers, SMTP and IMAP, HubSpot
 * [ ] Two-account check of shared lists and requests in one workspace
 * [ ] Dependency and secret scanning enabled in CI

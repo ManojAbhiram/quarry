@@ -170,7 +170,15 @@ async def create_request_endpoint(
     except Exception as exc:
         logger.warning("Could not fetch request doc for pipeline payload (request_id=%s): %s", request_id, exc)
 
-    product_desc = pipeline_payload.get("product_description") or ""
+    intake = body.product_intake
+    product_desc = "\n".join(
+        f"{label}: {value}" for label, value in (
+            ("Product name", intake.product_name),
+            ("Offering category", intake.product_category),
+            ("Core offering", intake.one_liner),
+            ("Description", intake.product_description),
+        ) if value
+    )
 
     await _launch_durable(
         background_tasks,

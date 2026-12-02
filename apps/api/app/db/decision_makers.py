@@ -1,10 +1,9 @@
 from datetime import datetime
 from typing import List, Optional
+from collections import Counter
 
-from sqlalchemy import func, select
-
+from app.core.discovery_quality import is_named_contact
 from app.core.logger import logger
-from app.db import engine as _engine
 from app.db.models import TABLES, DecisionMaker, Lead
 from app.provenance import build_contact_provenance
 
@@ -13,7 +12,7 @@ _leads = TABLES["leads"]
 
 
 async def get_decision_makers_for_lead(lead_id: str) -> List[dict]:
-    return await _dms.find(DecisionMaker.lead_id == lead_id)
+    return [dm for dm in await _dms.find(DecisionMaker.lead_id == lead_id) if is_named_contact(dm)]
 
 
 async def get_decision_makers_for_request(request_id: str) -> List[dict]:
@@ -27,6 +26,8 @@ async def get_decision_makers_for_request(request_id: str) -> List[dict]:
 
     result = []
     for dm in raw_dms:
+        if not is_named_contact(dm):
+            continue
         lead_id = dm.get("lead_id") or ""
         result.append({
             "id": dm["_id"],
@@ -66,16 +67,13 @@ async def count_decision_makers_by_lead(lead_ids: list[str]) -> dict[str, int]:
     """{lead_id: number of decision makers} for the leads that have any."""
     if not lead_ids:
         return {}
-    stmt = (
-        select(DecisionMaker.lead_id, func.count())
-        .where(DecisionMaker.lead_id.in_(lead_ids))
-        .group_by(DecisionMaker.lead_id)
-    )
-    async with _engine.read_session() as s, s.begin():
-        return {lead_id: count for lead_id, count in (await s.execute(stmt)).all()}
+    contacts = await _dms.find(DecisionMaker.lead_id.in_(lead_ids))
+    return dict(Counter(dm["lead_id"] for dm in contacts if is_named_contact(dm)))
 
 
 async def insert_decision_maker_if_new(lead_id: str, dm_data: dict, fallback_source_url: str | None = None) -> None:
+    if not is_named_contact(dm_data):
+        return
     linkedin_url = dm_data.get("linkedin_url") or dm_data.get("url") or ""
     for existing in await get_decision_makers_for_lead(lead_id):
         if existing.get("linkedin_url") == linkedin_url:

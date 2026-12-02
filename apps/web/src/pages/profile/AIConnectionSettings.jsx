@@ -64,6 +64,7 @@ export default function AIConnectionSettings() {
   const blocked = !!pending || !!error?.reload
   const sameProvider = provider === connection?.provider
   const selectedProvider = connection?.providers?.find((item) => item.id === provider)
+  const manualModels = selectedProvider?.metadata_available === false
   const models = sameProvider ? connection?.models || [] : []
   const filter = query.trim().toLowerCase()
   const shown = models.filter((model) => model.id === primary || model.id === fast || `${model.display_name} ${model.id}`.toLowerCase().includes(filter))
@@ -119,8 +120,8 @@ export default function AIConnectionSettings() {
               value={key} disabled={blocked} onChange={(event) => { setKey(event.target.value); setNotice('') }}
               placeholder={sameProvider && connection.has_key ? 'Enter a replacement key' : 'Paste your provider key'} />
           </div>
-          {selectedProvider?.metadata_available === false && <p className="text-sm text-warn">
-            Model discovery is not yet enabled for this provider. Save its key for later, or choose a provider with discovery to finish setup.
+          {manualModels && !sameProvider && <p className="text-sm text-muted">
+            Save your key, then enter a text model ID from your provider.
           </p>}
           {selectedProvider?.public_catalogue && <p className="text-sm text-muted">
             OpenRouter shares a public catalogue without sending your API key. Model selection does not confirm access or available credits.
@@ -141,34 +142,43 @@ export default function AIConnectionSettings() {
               <div>
                 <h3 className="text-base font-semibold text-ink">Model selection</h3>
                 <p className="mt-1 text-sm text-muted">
-                  {models.length > 0
-                    ? `${eligibleCount} compatible ${eligibleCount === 1 ? 'model' : 'models'} in the catalogue`
-                    : selectedProvider?.metadata_available === false ? 'Model selection is unavailable for this provider.' : 'Refresh the catalogue to find a compatible text model.'}
+                  {manualModels
+                    ? 'Enter the exact ID of a text model your provider account can use.'
+                    : models.length > 0
+                      ? `${eligibleCount} compatible ${eligibleCount === 1 ? 'model' : 'models'} in the catalogue`
+                      : 'Refresh the catalogue to find a compatible text model.'}
                 </p>
               </div>
-              <Button size="sm" variant={models.length ? 'secondary' : 'solid'} loading={pending === 'refresh'}
-                disabled={blocked || wantsReplacement || selectedProvider?.metadata_available === false}
+              {!manualModels && <Button size="sm" variant={models.length ? 'secondary' : 'solid'} loading={pending === 'refresh'}
+                disabled={blocked || wantsReplacement}
                 onClick={() => run('refresh', () => api.post(`${endpoint}/refresh`, {}), '')}>
                 {pending !== 'refresh' && <RefreshCw aria-hidden="true" className="h-4 w-4" />} Refresh models
-              </Button>
+              </Button>}
             </div>
             {connection.verification?.message && <p role="status" className="text-sm text-muted">{connection.verification.message}</p>}
             {connection.catalog_warning && <p className="text-sm text-warn">{connection.catalog_warning}</p>}
-            {models.length > 0 && <Field label="Search models" type="search" value={query} disabled={blocked || wantsReplacement}
+            {!manualModels && models.length > 0 && <Field label="Search models" type="search" value={query} disabled={blocked || wantsReplacement}
               onChange={(event) => setQuery(event.target.value)} placeholder="Filter by name or model ID" />}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Primary model" as="select" disabled={blocked || wantsReplacement || !eligibleCount}
-                value={primary} onChange={(event) => setPrimary(event.target.value)}>
-                <option value="">Choose a text model</option>{options}
-              </Field>
-              <Field label="Fast model (optional)" as="select" disabled={blocked || wantsReplacement || !eligibleCount}
-                value={fast} onChange={(event) => setFast(event.target.value)}>
-                <option value="">Use primary model</option>{options}
-              </Field>
+              {manualModels ? <>
+                <Field label="Primary model" value={primary} maxLength={256} autoComplete="off" spellCheck={false}
+                  disabled={blocked || wantsReplacement} onChange={(event) => setPrimary(event.target.value)} />
+                <Field label="Fast model (optional)" value={fast} maxLength={256} autoComplete="off" spellCheck={false}
+                  placeholder="Use primary model" disabled={blocked || wantsReplacement} onChange={(event) => setFast(event.target.value)} />
+              </> : <>
+                <Field label="Primary model" as="select" disabled={blocked || wantsReplacement || !eligibleCount}
+                  value={primary} onChange={(event) => setPrimary(event.target.value)}>
+                  <option value="">Choose a text model</option>{options}
+                </Field>
+                <Field label="Fast model (optional)" as="select" disabled={blocked || wantsReplacement || !eligibleCount}
+                  value={fast} onChange={(event) => setFast(event.target.value)}>
+                  <option value="">Use primary model</option>{options}
+                </Field>
+              </>}
             </div>
-            {primary && <p className="break-all font-mono text-xs text-muted">{primary}</p>}
-            {models.length > 0 && <Button variant="solid" loading={pending === 'models'} disabled={blocked || wantsReplacement || !primary}
-              onClick={() => run('models', () => api.put(endpoint, { provider, primary_model: primary, fast_model: fast || null, revision: connection.revision }), 'Model choices saved.')}>
+            {!manualModels && primary && <p className="break-all font-mono text-xs text-muted">{primary}</p>}
+            {(manualModels || models.length > 0) && <Button variant="solid" loading={pending === 'models'} disabled={blocked || wantsReplacement || !primary.trim()}
+              onClick={() => run('models', () => api.put(endpoint, { provider, primary_model: primary.trim(), fast_model: fast.trim() || null, revision: connection.revision }), 'Model choices saved.')}>
               Save models
             </Button>}
           </div>

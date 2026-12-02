@@ -104,7 +104,7 @@ A change may merge when:
 | Flow | Steps | Expected |
 |---|---|---|
 | Sign-up and login | Register, log out, log in, Google sign-in | Cookies set; protected pages load; logout clears them |
-| Personal connections | Save Serper and OpenRouter keys; refresh catalogue; select/save models; replace/disconnect | No search or inference on save; catalogue is anonymous; key replacement clears selections; unsupported verification preserves them |
+| Personal connections | Save Serper and AI keys, select from the OpenRouter catalogue or enter model IDs, replace and disconnect | Setup performs no search or inference. OpenRouter catalogue requests are anonymous. Key replacement clears selections and unsupported verification preserves them |
 | Introduction | New password/Google signup, skip/finish, refresh, later resume, legacy login, stale tab | Six stops; account-owned progress; no automatic search, generation, request creation, or re-enrollment |
 | Launch a run | Configure personal keys/models, then wizard, estimate, launch | 202, live progress, results appear, status Completed |
 | Failure visible | Use a bad Serper key | Request Failed with a reason; partial leads kept |

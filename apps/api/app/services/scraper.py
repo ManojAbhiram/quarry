@@ -403,7 +403,7 @@ def _extract_headings_with_context(soup: BeautifulSoup, max_chars: int = 3000) -
         line = f"{prefix}{text}"
         sections.append(line)
         total += len(line)
-    return "\n".join(sections)
+    return "\n".join(sections) or soup.get_text(separator=" ", strip=True)[:max_chars]
 
 
 # ---------------------------------------------------------------------------
@@ -548,13 +548,12 @@ async def _fetch_with_playwright(url: str) -> str:
 # Async scraper — main pipeline entry point
 # ---------------------------------------------------------------------------
 
-async def scrape_url_with_discovery(url: str) -> tuple[str, dict]:
+async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -> tuple[str, dict]:
     """
     Fetch homepage + discovered sub-pages, return combined text and structured data.
 
-    Contact/about pages are assembled BEFORE homepage text in the combined
-    output so they're not cut off by MAX_SCRAPE_TEXT_CHARS.
-    Timeout increased — 25s for homepage, 20s for sub-pages.
+    Contact/about pages lead by default. Product intake puts homepage text
+    first so it survives the extraction prompt's character limit.
     """
     homepage_text: str = ""
     homepage_structured: dict = {}
@@ -638,9 +637,10 @@ async def scrape_url_with_discovery(url: str) -> tuple[str, dict]:
         sub_results = await asyncio.gather(*(_fetch_sub(u) for u in subpages))
         subpage_results = list(sub_results)
 
-    # Contact/about pages are assembled FIRST (highest priority),
-    # then homepage. This ensures contact info isn't cut off by char limit.
     texts: list[str] = []
+    homepage = f"[HOMEPAGE]\n{homepage_text}" if homepage_text else ""
+    if homepage and homepage_first:
+        texts.append(homepage)
 
     # Sort sub-pages: contact > about > team > rest
     def _subpage_priority(result: tuple) -> int:
@@ -660,8 +660,8 @@ async def scrape_url_with_discovery(url: str) -> tuple[str, dict]:
             label = sub_url.rstrip("/").split("/")[-1].upper() or "SUBPAGE"
             texts.append(f"[{label}]\n{text}")
 
-    if homepage_text:
-        texts.append(f"[HOMEPAGE]\n{homepage_text}")
+    if homepage and not homepage_first:
+        texts.append(homepage)
 
     combined = "\n\n".join(texts)
     return combined[: settings.MAX_SCRAPE_TEXT_CHARS], all_structured

@@ -25,7 +25,9 @@ from app.schemas.request_intake import (
     ConsistencyCheckResponse,
 )
 from app.services.llm import (
+    LLMCompletionError,
     check_icp_consistency,
+    describe_llm_failure,
     extract_intake_from_text,
     generate_chip_suggestion,
     generate_structured_icp,
@@ -125,7 +127,7 @@ async def analyze_sources(
         url_list = normalize_urls_list(urls)
         if url_list:
             results = await asyncio.gather(
-                *[scrape_url_with_discovery(u) for u in url_list],
+                *(scrape_url_with_discovery(url, homepage_first=True) for url in url_list),
                 return_exceptions=True,
             )
             for url, result in zip(url_list, results, strict=False):
@@ -147,8 +149,11 @@ async def analyze_sources(
             detail="No readable content found. Provide a description, valid URLs, or supported documents.",
         )
 
-    extracted = await extract_intake_from_text(combined_text)
-    if not extracted:
+    try:
+        extracted = await extract_intake_from_text(combined_text)
+    except LLMCompletionError as exc:
+        raise _intake_ai_error(exc) from None
+    if not any(extracted.values()):
         raise HTTPException(
             status_code=422,
             detail="AI could not extract product attributes. Ensure your inputs describe the product in detail.",
@@ -157,6 +162,11 @@ async def analyze_sources(
 
 
 # ── ICP ───────────────────────────────────────────────────────────────────────
+
+def _intake_ai_error(exc: LLMCompletionError) -> HTTPException:
+    detail = exc.detail if exc.reason == "provider_error" else describe_llm_failure(exc)
+    return HTTPException(status_code=502, detail=detail)
+
 
 async def suggest_chip(
     chip_type: str,
@@ -184,7 +194,10 @@ def _neutralize_icp_confidence(icp_data: dict) -> dict:
 
 
 async def generate_icp(intake_data: dict, request_id: str, user_id: str) -> dict:
-    icp_data = await generate_structured_icp(intake_data)
+    try:
+        icp_data = await generate_structured_icp(intake_data)
+    except LLMCompletionError as exc:
+        raise _intake_ai_error(exc) from None
     icp_data = _neutralize_icp_confidence(icp_data)
 
     try:

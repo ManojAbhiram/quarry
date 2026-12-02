@@ -22,6 +22,7 @@ import re
 import httpx
 
 from app.core.config import settings
+from app.core.discovery_quality import is_decision_maker_title, is_named_contact, is_non_company_page, is_qualified_company
 from app.core.logger import logger
 from app.core.utils import (
     clean_company_name,
@@ -33,8 +34,8 @@ from app.core.utils import (
     ranges_overlap,
 )
 from app.db.leads import (
+    count_enriched_leads_by_request,
     get_normalized_leads_for_request,
-    process_and_save_standalone_leads,
     save_enriched_leads_to_db,
 )
 from app.db.requests import (
@@ -48,6 +49,7 @@ from app.services.llm import (
     generate_sales_queries,
     normalize_lead_request_payload,
     process_serper_results_batch,
+    extract_explicit_decision_maker_roles_from_icp,
     extract_target_outreach_roles,
     extract_decision_makers_from_serper,
     summarize_linkedin_posts_from_serper,
@@ -173,7 +175,7 @@ def _deduplicate_urls(results: list[dict]) -> list[dict]:
     unique: list[dict] = []
     for item in results:
         url = item.get("url") or item.get("link") or ""
-        if url:
+        if url and not is_non_company_page(url):
             # Check for restricted domains
             url_lower = url.lower()
             if any(domain in url_lower for domain in restricted_domains):
@@ -223,7 +225,10 @@ def _is_seller_or_junk_lead(lead: dict, seller_names: set[str]) -> bool:
 # ── Pipeline stages ───────────────────────────────────────────────────────────
 
 async def _generate_and_store_queries(request_id: str, payload: dict) -> list[str]:
-    queries = await generate_sales_queries(payload)
+    queries = [
+        query for query in await generate_sales_queries(payload)
+        if not re.search(r"(?<![\w-])(?:filetype|ext)\s*:", query, re.I)
+    ]
     if not queries:
         logger.warning("No queries generated for request %s", request_id)
         return []
@@ -502,44 +507,6 @@ async def _scrape_and_extract(
         logger.info("Resolving website and LinkedIn fallbacks for %d candidate leads...", len(enriched))
         enriched = await asyncio.gather(*(enrich_with_fallbacks(e) for e in enriched))
 
-    # Filter to only keep leads with at least a valid email or phone number and compulsory website & linkedin
-    _email_validator = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
-    _phone_validator = re.compile(r"^\+?[0-9\s\-\(\).]{7,}$")
-
-    # Require a working website. Score gate is intentionally low (30) because
-    # this pipeline works from Serper snippets, not full website scrapes.
-    # A non-zero score confirms the LLM found a recognisable company entity.
-    def is_valid_lead(e: dict) -> bool:
-        website = str(e.get("website") or "").strip()
-
-        if not website or website.lower() == 'null':
-            return False
-
-        # Parse match score
-        match_score_str = str(e.get("match_score") or "0").strip()
-        try:
-            score = int(float(match_score_str.split("/")[0].strip()))
-        except (ValueError, TypeError):
-            score = 0
-
-        if score == 0:
-            return False
-
-        # Accept any lead with a non-trivial ICP match (lowered from 60 → 30 because
-        # snippets rarely carry enough firmographic signal for a confident 60+ score).
-        if score >= 30:
-            return True
-
-        email = str(e.get("contact_email") or "").strip()
-        phone = str(e.get("contact_phone") or "").strip()
-        if email and email.lower() != 'null' and _email_validator.match(email):
-            return True
-        if phone and phone.lower() != 'null' and _phone_validator.match(phone):
-            return True
-        return False
-
-    enriched = [e for e in enriched if is_valid_lead(e)]
-
     # ── Email verification (MX-only, fast/non-blocking) ─────────────────────
     # Attach deliverability signals so the UI can show verification badges.
     # We use MX-only mode here (skip the slow SMTP probe) to keep the pipeline
@@ -645,55 +612,14 @@ async def _enrich_leads_with_decision_makers(
             dm.setdefault("recent_posts", [])
         return dm
 
-    def _guess_domain(lead: dict) -> str:
-        website = lead.get("website") or lead.get("url") or ""
-        if not website:
-            return ""
-        return re.sub(r'^https?://(www\.)?', '', str(website)).split('/')[0].strip()
-
-    async def _dm_search(query: str, company_name: str, domain: str) -> list[dict]:
-        """Run a Serper LinkedIn search, extract DMs, and guess emails from the domain."""
+    async def _dm_search(query: str, company_name: str) -> list[dict]:
         async with semaphore:
             data = await fetch_leads_from_serper(query)
-        organic = data.get("organic", [])
-        dms = await extract_decision_makers_from_serper(organic, company_name)
-        for dm in dms:
-            if not dm.get("email") and dm.get("name") and domain:
-                parts = dm["name"].lower().strip().split()
-                if len(parts) >= 2:
-                    dm["email"] = f"{parts[0]}.{parts[-1]}@{domain}"
-                elif len(parts) == 1:
-                    dm["email"] = f"{parts[0]}@{domain}"
-        return dms
-
-    def _fallback_dm(lead: dict, company_name: str, domain: str) -> dict:
-        """
-        Build a guaranteed contact when no public decision-maker can be found.
-        Prefers a contact captured during page extraction; otherwise synthesises a
-        generic company point-of-contact so every company has at least one entry.
-        """
-        contact_name = str(lead.get("contact_name") or "").strip()
-        contact_title = str(lead.get("contact_title") or "").strip()
-        contact_email = str(lead.get("contact_email") or lead.get("email") or "").strip()
-        if contact_email.lower() == "null":
-            contact_email = ""
-        primary_role = target_roles[0] if target_roles else "Decision Maker"
-        email = contact_email or (f"contact@{domain}" if domain else None)
-        has_named_contact = bool(contact_name)
-        return {
-            "name": contact_name or "Primary Contact",
-            "title": contact_title or primary_role,
-            "linkedin_url": lead.get("linkedin_url") or "",
-            "email": email,
-            "snippet": (
-                "Primary contact sourced from the company website."
-                if has_named_contact else
-                f"General point of contact for {company_name}; no named decision-maker was found publicly."
-            ),
-            "recent_activity_summary": None,
-            "recent_posts": [],
-            "is_fallback": not has_named_contact,
-        }
+        candidates = await extract_decision_makers_from_serper(data.get("organic", []), company_name)
+        return [
+            dm for dm in candidates
+            if is_named_contact(dm) and is_decision_maker_title(dm.get("title"), target_roles)
+        ]
 
     async def find_dms_for_lead(lead: dict) -> dict:
         raw_company = lead.get("company_name") or lead.get("title") or ""
@@ -702,21 +628,20 @@ async def _enrich_leads_with_decision_makers(
             lead["decision_makers"] = []
             return lead
 
-        domain = _guess_domain(lead)
         dms: list[dict] = []
 
         try:
             # Tier 1 — targeted, role-based Google Dork search.
             query = f'site:linkedin.com/in/ "{company_name}" {roles_query_part}'
             logger.info("Searching decision-makers for '%s' (cleaned: '%s') using query: %s", raw_company, company_name, query)
-            dms = await _dm_search(query, company_name, domain)
+            dms = await _dm_search(query, company_name)
             logger.info("Found %d role-matched decision makers for '%s'", len(dms), company_name)
 
-            # Tier 2 — broaden the net to any current employee if the role search was empty.
+            # Tier 2 — allow other leadership titles if the role search was empty.
             if not dms:
                 broad_query = f'site:linkedin.com/in/ "{company_name}"'
                 logger.info("No role-matched DMs for '%s'; broadening search: %s", company_name, broad_query)
-                dms = await _dm_search(broad_query, company_name, domain)
+                dms = await _dm_search(broad_query, company_name)
                 logger.info("Broadened search found %d decision makers for '%s'", len(dms), company_name)
 
             if dms:
@@ -724,11 +649,6 @@ async def _enrich_leads_with_decision_makers(
         except Exception as exc:
             logger.warning("Failed to find decision-makers for '%s': %s", company_name, exc)
             dms = []
-
-        # Tier 3 — guarantee at least one contact per company.
-        if not dms:
-            logger.info("No public decision-makers for '%s'; using fallback contact", company_name)
-            dms = [_fallback_dm(lead, company_name, domain)]
 
         lead["decision_makers"] = dms
         return lead
@@ -742,7 +662,7 @@ async def _enrich_leads_with_decision_makers(
             return await asyncio.wait_for(find_dms_for_lead(lead), timeout=_DM_TIMEOUT)
         except asyncio.TimeoutError:
             company = lead.get("company_name") or lead.get("title") or "unknown"
-            logger.warning("DM enrichment timed out for '%s' — using fallback contact", company)
+            logger.warning("DM enrichment timed out for '%s'", company)
             lead["decision_makers"] = []
             return lead
         except Exception as exc:
@@ -813,7 +733,6 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
     
     enriched = []
     seen_lead_hosts: set[str] = set()
-    all_processed_standalone = []
     
     def add_unique_leads(new_leads: list[dict]):
         for lead in new_leads:
@@ -841,7 +760,7 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
     # Extract num_leads from request_payload, defaulting to 10 if not provided
     TARGET_ENRICHED = request_payload.get("num_leads") or 10
 
-    while len(enriched) < TARGET_ENRICHED and (all_standalone or directories_to_expand):
+    while len(enriched) < TARGET_ENRICHED:
         # Always try to expand a directory to guarantee both sources are processed
         if directories_to_expand:
             next_dirs = directories_to_expand[:2]
@@ -851,7 +770,7 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
             if expanded:
                 if len(expanded) > BATCH_SIZE * 2:
                     expanded = expanded[:BATCH_SIZE * 2]
-                exp_standalone, _ = await process_serper_results_batch(expanded)
+                exp_standalone, _ = await process_serper_results_batch(_deduplicate_urls(expanded))
                 
                 # Add to candidates list for next processing pass
                 all_standalone.extend(_deduplicate_urls(exp_standalone))
@@ -865,13 +784,15 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
             all_standalone = all_standalone[batch_size:]
             # Dedup batch against companies collection before scraping
             batch = await _dedup_against_companies(batch)
-            all_processed_standalone.extend(batch)
             
             logger.info("Processing batch of %d standalone leads. Current enriched count: %d", len(batch), len(enriched))
             batch_enriched = await _scrape_and_extract(batch, request_payload, request_id, user_id)
             
             # Filter out self-matches or junk before expensive enrichment
-            batch_enriched = [e for e in batch_enriched if not _is_seller_or_junk_lead(e, seller_names)]
+            batch_enriched = [
+                lead for lead in batch_enriched
+                if is_qualified_company(lead) and not _is_seller_or_junk_lead(lead, seller_names)
+            ]
             
             # Enrich with decision makers — this is best-effort; leads without DMs are still valid
             batch_enriched = await _enrich_leads_with_decision_makers(batch_enriched, request_payload, request_id)
@@ -889,31 +810,15 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
                 "Candidate pool exhausted with %d/%d leads — generating additional queries to find %d more",
                 len(enriched), TARGET_ENRICHED, still_need,
             )
-            extra_payload = dict(request_payload)
-            extra_payload["_extra_queries_round"] = (extra_payload.get("_extra_queries_round") or 0) + 1
-            # Only retry once to avoid infinite loops
-            if extra_payload["_extra_queries_round"] <= 1:
-                extra_queries = await _generate_and_store_queries(request_id, extra_payload)
-                if extra_queries:
-                    extra_raw, _ = await _fetch_all_serper_results(extra_queries)
-                    if extra_raw:
-                        extra_unique = _deduplicate_urls(extra_raw)
-                        extra_standalone, extra_dirs = await process_serper_results_batch(extra_unique)
-                        all_standalone.extend(extra_standalone)
-                        directories_to_expand.extend(extra_dirs)
-                        # Update request_payload so next loop iteration uses the retry flag
-                        request_payload = extra_payload
-                        logger.info(
-                            "Extra query round added %d standalone + %d directory candidates",
-                            len(extra_standalone), len(extra_dirs),
-                        )
-            else:
-                break  # Already retried once, stop to avoid wasting API calls
-
-    # Save basic standalone leads to DB (capped at a higher limit to ensure DB is populated)
-    if all_processed_standalone:
-        # Cap at 100 to prevent overwhelming DB in extreme edge cases
-        await process_and_save_standalone_leads(all_processed_standalone[:100], request_id, user_id)
+            if request_payload.get("_extra_queries_round"):
+                break
+            request_payload = {**request_payload, "_extra_queries_round": 1}
+            extra_queries = await _generate_and_store_queries(request_id, request_payload)
+            if not extra_queries:
+                break
+            extra_raw, _ = await _fetch_all_serper_results(extra_queries)
+            extra_unique = _deduplicate_urls(extra_raw)
+            all_standalone, directories_to_expand = await process_serper_results_batch(extra_unique)
 
     # ── Step 9: Enrichment and save ──────────────────────────────────────────
     if enriched:
@@ -1245,6 +1150,8 @@ async def retry_lead_enrichment(lead_id: str, user_id: str) -> dict:
     }
     item = {"url": lead.get("url") or "", "title": lead.get("title") or "", "snippet": lead.get("snippet") or ""}
     results = await _scrape_and_extract([item], context, request_id, user_id)
+    if req.get("request_type") != "direct_companies":
+        results = [result for result in results if is_qualified_company(result)]
     if not results:
         raise RuntimeError("Nothing could be extracted for this lead")
     result = results[0]
@@ -1259,6 +1166,22 @@ async def retry_lead_enrichment(lead_id: str, user_id: str) -> dict:
 
 # ── Leads retrieval ───────────────────────────────────────────────────────────
 
+async def _get_request_companies(request_id: str, request: dict) -> list[dict]:
+    direct = request.get("request_type") == "direct_companies"
+    leads = await get_normalized_leads_for_request(request_id, qualified_only=not direct)
+    roles = [] if direct else extract_explicit_decision_maker_roles_from_icp(request.get("ideal_lead_profile") or "")
+    for lead in leads:
+        if roles:
+            lead["decision_makers"] = [
+                contact for contact in lead["decision_makers"] if is_decision_maker_title(contact.get("title"), roles)
+            ]
+        if not is_named_contact({"name": lead.get("contact_name")}) or (
+            roles and not is_decision_maker_title(lead.get("contact_title"), roles)
+        ):
+            lead["contact_name"] = lead["contact_title"] = None
+    return leads
+
+
 async def get_leads_for_request(request_id: str, user_id) -> dict:
     from fastapi import HTTPException
     from app.services.competitor_service import get_competitors
@@ -1266,15 +1189,13 @@ async def get_leads_for_request(request_id: str, user_id) -> dict:
     if not doc:
         raise HTTPException(status_code=404, detail="Lead request not found")
 
-    leads = await get_normalized_leads_for_request(request_id)
+    leads = await _get_request_companies(request_id, doc)
     competitors: list[dict] = []
     try:
         comp_doc = await get_competitors(request_id, str(user_id))
         competitors = comp_doc.get("competitors", []) or []
     except Exception as exc:
         logger.warning("Failed to load competitors for request %s: %s", request_id, exc)
-    # Removing post-db filtering to ensure details view matches summary view counts
-
     return {
         "request_id": str(doc.get("_id")),
         "status": doc.get("status"),
@@ -1296,13 +1217,15 @@ async def get_leads_for_request(request_id: str, user_id) -> dict:
 
 async def get_decision_makers_service(request_id: str, user_id) -> dict:
     from fastapi import HTTPException
-    from app.db.decision_makers import get_decision_makers_for_request
-
     doc = await get_request_by_id(request_id, user_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Lead request not found")
 
-    dms = await get_decision_makers_for_request(request_id)
+    leads = await _get_request_companies(request_id, doc)
+    dms = [
+        {**contact, "lead_id": lead["id"], "company_name": lead["company_name"]}
+        for lead in leads for contact in lead["decision_makers"]
+    ]
     return {
         "request_id": request_id,
         "total_contacts": len(dms),
@@ -1312,16 +1235,15 @@ async def get_decision_makers_service(request_id: str, user_id) -> dict:
 
 async def get_request_status_summary(request_id: str, user_id) -> dict:
     from fastapi import HTTPException
-    from app.db.requests import get_request_status_doc
-    from app.db.leads import count_leads_for_request
-    doc = await get_request_status_doc(request_id, user_id)
+    doc = await get_request_by_id(request_id, user_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Lead request not found")
 
-    leads_count = await count_leads_for_request(request_id)
+    discovery_ids = {request_id} if doc.get("request_type") != "direct_companies" else set()
+    counts = await count_enriched_leads_by_request([request_id], discovery_request_ids=discovery_ids)
     return {
         "request_id": request_id,
         "status": doc.get("status", "Pending"),
-        "leads_count": leads_count,
+        "leads_count": counts.get(request_id, {}).get("count", 0),
         "queries_count": len(doc.get("queries", [])),
     }
