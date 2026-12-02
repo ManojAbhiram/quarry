@@ -11,8 +11,7 @@
 | **Status** | Core capabilities implemented; provider setup limitations and launch requirements remain |
 | **Owner** | Manoj Abhiram |
 
-> **How to read this document.** Statements about implemented capabilities come from the repository. *Built* identifies code coverage, not a production-readiness certification. Statements about users and the market are *hypotheses*: the concierge-pilot design doc records that no
-> customer conversations had been recorded at that stage, so nothing here claims demand has been proven. Market comparisons are planning assumptions, not verified purchasing advice. See the [historical pilot proposal](../designs/quarry-concierge-pilot.md) for the original context.
+> **How to read this document.** *Built* identifies implemented capabilities. See the launch requirements for production readiness. The user personas and market comparisons are planning hypotheses. Customer interviews are needed to validate demand.
 
 ---
 
@@ -313,7 +312,7 @@ LLM-extracted contacts is unmeasured. The roadmap proposes a labelled set of 100
 | 2 | Data-broker or privacy-law exposure from storing third-party contacts | Medium | High | Per-customer processing default; suppression, erasure, retention; **legal review before hosted launch** |
 | 3 | LLM extraction errors or hallucinated contacts | Medium | High | Provenance and checked-at on every field; verification statuses; measure on a labelled set |
 | 4 | Deliverability harm to customers' domains | Medium | High | Caps, warmup, auto-pause, unsubscribe headers, DNS preflight |
-| 5 | SSRF or abuse via scraped URLs once hosted | Low after fixes | High | URL guard with DNS pinning; residual Playwright gap documented |
+| 5 | SSRF or abuse via scraped URLs once hosted | Low with current controls | High | URL guard with DNS pinning; residual Playwright gap documented |
 | 6 | SQLite single-writer limits growth | Medium | Medium | One worker today; Postgres migration is the next infrastructure step |
 | 7 | Upstream cost spikes (Serper, LLM) | Medium | Medium | Usage estimates and account-owned provider keys |
 

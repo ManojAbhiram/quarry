@@ -96,9 +96,9 @@ opt-out pages linked.
 
 ## 3.5 Personal API connections
 
-Account settings separates search, AI, and email-verification credentials. Serper key saving checks format and stores an encrypted key without a test search. AI settings provides provider selection, password-style key entry, a masked saved key, explicit model refresh, searchable primary/optional fast model selection, save, and disconnect.
+Account settings separates search, AI, and email-verification credentials. Serper key saving checks format and stores an encrypted key without a test search. AI settings provides provider selection, password-style key entry, a masked saved key, primary and optional fast model settings, save, and disconnect.
 
-OpenRouter is the default for new connections and offers an anonymous catalogue with unknown-capability entries disabled. For the other five providers, users enter model IDs after saving a key. The settings explain when credential verification is unavailable. Replacing a provider or key clears previous model choices.
+OpenRouter is the default for new connections. Users can refresh and search its anonymous catalogue, which disables entries with unknown capabilities. For the other five providers, users enter model IDs after saving a key. The settings explain when credential verification is unavailable. Replacing a provider or key clears previous model choices.
 
 ## 3.6 New-account introduction
 

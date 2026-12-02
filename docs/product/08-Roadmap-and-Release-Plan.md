@@ -13,8 +13,7 @@
 # 1. Where the product stands
 
 The foundation, data trust, outreach, and growth modules are implemented, with known limits documented in the product requirements. Quarry now has the whole loop: discover, enrich, verify, score, watch, send, sync and
-comply. The security fixes from the business audit are done, including the SSRF guard with DNS pinning, the MX check
-and the extension of the guard to every outbound fetcher.
+comply. Security controls include an SSRF guard with DNS pinning and coverage across outbound fetchers, including MX checks.
 
 Personal API connections and a six-stop new-account introduction are also implemented. OpenRouter supports anonymous model discovery. The other five AI providers support manual model entry. Saving credentials and progressing through the tour never trigger search or generation.
 
@@ -30,7 +29,7 @@ remaining work is therefore mostly verification, legal review and validation, no
 | **3 Features** | Outreach (SMTP and IMAP, sequences, caps, warmup, auto-pause, unsubscribe, DNS preflight); webhooks, API keys; signals and saved-search alerts; waterfall enrichment; batch AI scoring | Done |
 | **4 Growth** | Organizations and roles, sharing, usage reporting, HubSpot, background CRM pushes | Done |
 | **Personal connections and introduction** | Account-owned encrypted Serper/AI credentials, direct adapters, primary/fast models, owner-scoped background work, six-stop introduction | Implemented for all six supported providers |
-| **Hardening** | Scraper SSRF guard, guard on all fetchers, DNS-rebinding fix, MX check, mailbox test, async invites, toasts, sticky dialog footer | Done |
+| **Hardening** | SSRF guard for outbound fetchers, DNS-rebinding protection, MX checks, mailbox connection tests, asynchronous invites, toasts, sticky dialog footer | Done |
 
 # 3. Open work
 
@@ -123,9 +122,9 @@ within a few weeks, the niche or the thesis is wrong. Revisit the premise before
 | 03 | [Data Model and API](03-Data-Model-and-API.md) | Tables, modules, scoring and outreach rules, endpoint catalogue, configuration |
 | 04 | [Security and Compliance](04-Security-and-Compliance.md) | Threat model, controls, privacy design, legal map, known gaps |
 | 05 | [Deployment and Operations](05-Deployment-and-Operations.md) | Topology, configuration, backups, runbooks, checklist |
-| 06 | [Test Strategy and QA](06-Test-Strategy-and-QA.md) | Test pyramid, coverage, defects, gaps, release gate |
+| 06 | [Test Strategy and QA](06-Test-Strategy-and-QA.md) | Test pyramid, regression coverage, gaps, release gate |
 | 07 | [UX and Design Spec](07-UX-and-Design-Spec.md) | Information architecture, screens, visual system, accessibility |
 | 08 | Roadmap and Release Plan | This document |
 | 09 | [Customer Guide](09-Product-Guide.md) | Account setup, research, review, outreach, integrations, and troubleshooting |
 
-See the [documentation index](../README.md) for connection policies, PDF editions, and historical records.
+See the [documentation index](../README.md) for connection policies and PDF editions.
