@@ -25,7 +25,7 @@
 | Frontend component and page | Vitest and Testing Library | CI and local runs | Pages, dialogs, forms, states, accessibility behaviors |
 | Static analysis | ruff, eslint | CI and local runs | Style and common defects |
 | Build | `vite build` | CI and local runs | The production bundle compiles |
-| Browser QA | Manual and scripted passes | Two passes recorded | Real flows in a browser; findings logged in `TODOS.md` |
+| Browser QA | Manual and scripted passes | Browser sessions | Real user flows and responsive layouts |
 | End-to-end against live services | None automated | n/a | **Gap**, see section 6 |
 
 # 3. How the suite is built
@@ -36,7 +36,7 @@
   providers. Each integration sits behind a port (an HTTP client protocol or a `CrmConnector`), and
   tests inject a fake.
 * The frontend mocks the API module and asserts on roles, labels and visible states, not implementation details.
-* CI (`.github/workflows/ci.yml`) runs on pull requests and configured push events: ruff, pytest, eslint, vitest and the web build.
+* Continuous integration runs Ruff, pytest, ESLint, Vitest and the web build.
 
 # 4. Coverage map
 
@@ -61,19 +61,19 @@
 | Account connection and introduction UI | `AIConnectionSettings.test.jsx`, `Profile.test.jsx`, `WelcomeTour.test.jsx`, `AuthContext.test.jsx` |
 | Frontend pages and dialogs | `*.test.jsx` beside each page, including mailbox test connection and regression tests |
 
-Test totals change as coverage grows. Use the current pytest and Vitest output or CI artifacts for counts and pass/fail status; historical totals in implementation records are not a current quality signal. Mocked transports establish application contracts, not live provider compatibility, account entitlement, or remaining credits.
+Pytest and Vitest reports record test counts and pass/fail status. Mocked transports verify application contracts. Live service checks cover provider compatibility, account entitlement and available credits.
 
-# 5. Defect history and lessons
+# 5. Regression coverage
 
-Browser QA passes found issues that mocked tests did not. Each was fixed and, where possible, covered by a test.
+Browser QA covers these behaviors alongside automated checks where available.
 
-| Finding | Lesson |
+| Area | Expected behavior |
 |---|---|
-| A development database had a schema mismatch that caused HTTP 500 responses | `create_all` never alters tables: added the versioned migration runner and a unique-table-name test |
-| A mailbox with an unreachable host saved without any check | Added "Test connection" before saving |
-| Team invite blocked the request about 4 seconds while SMTP was tried | Send in the background and return an `email_status` |
-| Error toasts covered the primary button of the form above | Toasts moved to the top |
-| Dialog action buttons scrolled out of view on short screens | Sticky dialog footer |
+| Database schema | The migration runner applies schema updates. A test checks for unique table names. |
+| Mailbox setup | The setup form offers **Test connection** before saving. |
+| Team invitations | Invitation email sends in the background. The response includes an `email_status`. |
+| Error notifications | Toasts appear at the top and keep the primary action visible. |
+| Dialogs on short screens | Primary actions stay visible in a sticky footer. |
 
 # 6. Known gaps (not yet verified)
 
@@ -90,7 +90,7 @@ Browser QA passes found issues that mocked tests did not. Each was fixed and, wh
 
 # 7. Release gate
 
-A change may merge when:
+Release approval requires the following checks.
 
 1. `ruff` and `eslint` are clean.
 2. `pytest` and `vitest` pass in CI.

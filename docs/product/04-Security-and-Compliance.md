@@ -133,7 +133,7 @@ unreadable. Before hosting, move to a versioned data key held in a secret manage
 * nginx proxies `/api` so cookies are same-origin; long timeouts and no buffering support server-sent events.
 * TLS terminates in front of the containers. nginx here speaks plain HTTP, so **do not expose port 8080 directly to
   the internet**.
-* Dependencies are recorded in `uv.lock` and requirements files; CI runs automated checks on pull requests and configured push events.
+* The dependency manifests record application dependencies. Continuous integration runs automated checks.
 
 **Recommended before hosting:** HSTS and security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`) at the
 proxy; dependency vulnerability scanning in CI; secret scanning; backups of the data volume with a restore test.

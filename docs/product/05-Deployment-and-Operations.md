@@ -41,7 +41,7 @@ duplicate runs and write contention. The Dockerfile starts uvicorn with a single
 # 3. Configuration
 
 1. Copy `.env.production.example` to `.env.production`. It documents deployment settings. Real values go
-   only in `.env.production`, which is git-ignored.
+   only in `.env.production`.
 2. Set `SECRET_KEY` (generate with `openssl rand -hex 32`). The API refuses to start without it. Search and AI keys are saved per user in Account settings; no operator search/AI key is required or used as a fallback.
 3. For a public deployment set:
 
@@ -58,7 +58,7 @@ duplicate runs and write contention. The Dockerfile starts uvicorn with a single
 4. If web and API are on different sites, build the web image with
    `--build-arg VITE_API_URL=https://api.example.com/api`.
 
-**Never** commit `.env.production`, API keys or the SQLite file. Keep a secret manager copy of `SECRET_KEY`: losing
+Keep `.env.production`, API keys and the SQLite file in protected storage. Keep a secret manager copy of `SECRET_KEY`: losing
 or rotating it makes stored credentials (mailbox passwords, provider keys) unreadable.
 
 # 4. First deployment
