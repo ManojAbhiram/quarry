@@ -10,6 +10,7 @@ const auth = { login: vi.fn(), register: vi.fn(), applyAuth: vi.fn() }
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => auth }))
 
 import { api } from '../../api'
+import { API_BASE } from '../../config/constants'
 import Login from '../Login'
 import Signup from '../Signup'
 import ForgotPassword from '../ForgotPassword'
@@ -134,16 +135,24 @@ describe('Login', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Google sign-in failed')
   })
 
-  it('reports a Google start failure', async () => {
-    api.get.mockRejectedValue(netErr())
+  it('links to the Google sign-in redirect above the form', () => {
     open()
-    await userEvent.click(screen.getByRole('button', { name: /Continue with Google/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/can.t be reached/i)
+    const google = screen.getByRole('link', { name: 'Continue with Google' })
+    expect(google).toHaveAttribute('href', `${API_BASE}/auth/google`)
+    expect(google.compareDocumentPosition(screen.getByLabelText(/^Email/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
 
 describe('Signup', () => {
   const open = () => renderAt('/register', <Signup />, '/register')
+
+  it('offers Google sign-up above the account form', () => {
+    open()
+    const google = screen.getByRole('link', { name: 'Continue with Google' })
+    expect(google).toBeVisible()
+    expect(google).toHaveAttribute('href', `${API_BASE}/auth/google`)
+    expect(google.compareDocumentPosition(screen.getByLabelText(/^Full name/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 
   it('focuses the first field and uses new-password', () => {
     open()

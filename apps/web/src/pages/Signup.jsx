@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { Button, Field } from '../components/kit'
 import { AuthLayout, AuthLink, FormAlert, PasswordField, EMAIL_RE, MIN_PASSWORD, describeError, useForm } from './auth/authKit'
+import GoogleAuthLink, { AuthDivider } from './auth/GoogleAuthLink'
 
 export default function Signup() {
   const { register } = useAuth()
@@ -53,6 +54,8 @@ export default function Signup() {
         </>
       }
     >
+      <GoogleAuthLink disabled={loading} />
+      <AuthDivider />
       <form onSubmit={submit} noValidate className="space-y-4">
         <FormAlert error={error} disabled={loading} />
         <Field label="Full name" name="name" autoComplete="name" autoFocus required {...form.bind('name')} />

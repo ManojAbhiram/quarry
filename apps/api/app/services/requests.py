@@ -30,14 +30,15 @@ async def create_request(user_id, org_id, body) -> dict:
     return {"id": inserted_id, "status": "Draft"}
 
 
-async def _fetch_enrich_map(request_ids: list[str]) -> dict[str, dict]:
+async def _fetch_enrich_map(requests: list[dict]) -> dict[str, dict]:
     """Batch-fetch product_intake, icp_profiles, and leads counts for a list of request IDs."""
     intake_map: dict = {}
     icp_map: dict = {}
     counts_map: dict = {}
 
-    if not request_ids:
+    if not requests:
         return {}
+    request_ids = [str(doc["_id"]) for doc in requests]
 
     for rid, pi in (await get_product_intakes_by_request_ids(request_ids)).items():
         intake_map[rid] = {k: v for k, v in pi.items() if k not in ("_id", "request_id", "created_at", "updated_at")}
@@ -45,7 +46,10 @@ async def _fetch_enrich_map(request_ids: list[str]) -> dict[str, dict]:
     for rid, icp in (await get_icp_profiles_by_request_ids(request_ids)).items():
         icp_map[rid] = {k: v for k, v in icp.items() if k not in ("_id", "request_id", "generated_at", "created_at", "updated_at", "queries")}
 
-    counts_map = await count_enriched_leads_by_request(request_ids)
+    counts_map = await count_enriched_leads_by_request(
+        request_ids,
+        discovery_request_ids={str(doc["_id"]) for doc in requests if doc.get("request_type") != "direct_companies"},
+    )
 
     all_lead_ids = []
     for agg in counts_map.values():
@@ -74,8 +78,7 @@ async def list_requests(user_id) -> list[LeadRequestOut]:
     docs = await db.list_user_requests(user_id)
     if not docs:
         return []
-    request_ids = [str(doc["_id"]) for doc in docs]
-    enrich_map = await _fetch_enrich_map(request_ids)
+    enrich_map = await _fetch_enrich_map(docs)
     return [request_to_out(doc, enrich_map.get(str(doc["_id"]), {})) for doc in docs]
 
 
@@ -119,7 +122,7 @@ async def update_request(request_id: str, user_id, body) -> LeadRequestOut:
         update_fields["description"] = body.description
 
     updated_doc = await db.update_request_fields(request_id, update_fields)
-    enrich_map = await _fetch_enrich_map([request_id])
+    enrich_map = await _fetch_enrich_map([updated_doc])
     return request_to_out(updated_doc, enrich_map.get(request_id, {}))
 
 
@@ -137,5 +140,5 @@ async def update_request_lists(request_id: str, user_id, body) -> LeadRequestOut
         update_fields["manual_adds"] = body.manual_adds
 
     updated_doc = await db.update_request_fields(request_id, update_fields)
-    enrich_map = await _fetch_enrich_map([request_id])
+    enrich_map = await _fetch_enrich_map([updated_doc])
     return request_to_out(updated_doc, enrich_map.get(request_id, {}))

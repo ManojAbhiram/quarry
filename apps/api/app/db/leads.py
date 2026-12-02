@@ -3,6 +3,7 @@ from typing import List, Optional
 
 from sqlalchemy import func, select
 
+from app.core.discovery_quality import is_named_contact, is_qualified_company
 from app.core.logger import logger
 from app.crm.hooks import schedule_event
 from app.db import engine as _engine
@@ -192,7 +193,9 @@ async def count_leads_for_request(request_id: str) -> int:
         return (await s.execute(stmt)).scalar_one()
 
 
-async def count_enriched_leads_by_request(request_ids: list[str]) -> dict[str, dict]:
+async def count_enriched_leads_by_request(
+    request_ids: list[str], *, discovery_request_ids: set[str] | None = None,
+) -> dict[str, dict]:
     """
     Per request id (only those with enriched leads): {count, avg_score, companies, lead_ids, legacy_dm_count}.
     `legacy_dm_count` counts decision makers embedded in old-style lead documents.
@@ -202,6 +205,8 @@ async def count_enriched_leads_by_request(request_ids: list[str]) -> dict[str, d
     rows = await _leads.find(LeadRow.request_id.in_(request_ids), LeadRow.enrichment_status == "enriched")
     out: dict[str, dict] = {}
     for row in rows:
+        if discovery_request_ids and row["request_id"] in discovery_request_ids and not is_qualified_company(row):
+            continue
         agg = out.setdefault(
             row["request_id"],
             {"count": 0, "scores": [], "companies": [], "lead_ids": [], "legacy_dm_count": 0},
@@ -213,14 +218,14 @@ async def count_enriched_leads_by_request(request_ids: list[str]) -> dict[str, d
         if title is not None and title not in agg["companies"]:
             agg["companies"].append(title)
         agg["lead_ids"].append(row["_id"])
-        agg["legacy_dm_count"] += len(row.get("decision_makers") or [])
+        agg["legacy_dm_count"] += sum(is_named_contact(dm) for dm in row.get("decision_makers") or [])
     for agg in out.values():
         scores = agg.pop("scores")
         agg["avg_score"] = sum(scores) / len(scores) if scores else None
     return out
 
 
-async def get_normalized_leads_for_request(request_id: str) -> list[dict]:
+async def get_normalized_leads_for_request(request_id: str, *, qualified_only: bool = False) -> list[dict]:
     """
     Fetch normalized leads joined with enrichment, company, and decision-maker data.
     Returns an empty list if no normalized leads exist (caller should fall back to embedded).
@@ -239,6 +244,8 @@ async def get_normalized_leads_for_request(request_id: str) -> list[dict]:
 
     combined = []
     for nl in raw_leads:
+        if qualified_only and not is_qualified_company(nl):
+            continue
         lead_id = nl["_id"]
         enrichment = await get_enrichment_for_lead(lead_id)
         company_doc: dict = {}

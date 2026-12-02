@@ -127,7 +127,7 @@ async def analyze_sources(
         url_list = normalize_urls_list(urls)
         if url_list:
             results = await asyncio.gather(
-                *[scrape_url_with_discovery(u) for u in url_list],
+                *(scrape_url_with_discovery(url, homepage_first=True) for url in url_list),
                 return_exceptions=True,
             )
             for url, result in zip(url_list, results, strict=False):

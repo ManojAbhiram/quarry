@@ -5,7 +5,6 @@ import { api } from '../api'
 import { useLeads } from '../context/LeadContext'
 import { UI } from '../config/constants'
 import { Button, Field, PageHeader, useToast } from '../components/kit'
-import WorkflowSidebar from '../components/request/WorkflowSidebar'
 import SourceTabs from '../components/request/SourceTabs'
 import AdditionalDetails from '../components/request/AdditionalDetails'
 import IcpCard from '../components/request/IcpCard'
@@ -72,7 +71,6 @@ export default function NewRequest() {
 
   // Wizard state
   const [step, setStep] = useState(1)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -380,8 +378,6 @@ export default function NewRequest() {
 
   return (
     <div className="flex h-full bg-app">
-      <WorkflowSidebar isCollapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((p) => !p)} step={step} />
-
       <div className="flex min-w-0 flex-1 flex-col">
         <main ref={mainRef} className="flex-1 overflow-y-auto">
           <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-8">
@@ -400,7 +396,7 @@ export default function NewRequest() {
               <StepTransition stepKey={step}>
             {step === 1 ? (
               <form onSubmit={handleGenerateIcp} noValidate className="space-y-5">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted lg:hidden">Step 1 of 2</p>
+                <p className="text-xs font-medium text-muted">Step 1 of 2</p>
                 <PageHeader
                   className="mb-0"
                   title="Describe your product"
@@ -474,7 +470,7 @@ export default function NewRequest() {
               </form>
             ) : (
               <div className="space-y-5">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted lg:hidden">Step 2 of 2</p>
+                <p className="text-xs font-medium text-muted">Step 2 of 2</p>
                 <PageHeader
                   className="mb-0"
                   title="ICP definition"

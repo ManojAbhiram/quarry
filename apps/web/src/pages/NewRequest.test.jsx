@@ -118,10 +118,13 @@ describe('NewRequest step 1', () => {
     api.analyzeSource.mockResolvedValue({ product_description: 'Dispatch for solar installers' })
     api.generateStructuredIcp.mockResolvedValue(ICP)
     setup()
+    expect(screen.getByText('Step 1 of 2')).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Request steps' })).toBeNull()
     await userEvent.click(screen.getByRole('tab', { name: 'Website' }))
     await userEvent.type(screen.getByLabelText('Website URL'), 'example.com')
     await userEvent.click(generateButton())
     await screen.findByRole('heading', { name: /icp definition/i })
+    expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
     expect(api.analyzeSource.mock.calls[0][0].get('urls')).toBe('https://example.com')
     expect(api.generateStructuredIcp).toHaveBeenCalledWith(expect.objectContaining({
       product_description: 'Dispatch for solar installers',

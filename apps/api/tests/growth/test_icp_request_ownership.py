@@ -1,9 +1,10 @@
 from app.db.models import TABLES
 import json
 
+import httpx
 import pytest
 
-from app.services import llm, request_intake_service
+from app.services import llm, request_intake_service, scraper
 from app.services.ai_providers import ProviderError
 
 
@@ -52,7 +53,8 @@ async def test_source_analysis_returns_product_description(api, signup, monkeypa
     headers, _ = await signup("intake@example.com")
     content = "Dispatch software for commercial solar installers."
 
-    async def scrape(_url):
+    async def scrape(_url, *, homepage_first):
+        assert homepage_first
         return content, {}
 
     async def complete(_model, _system, prompt, *_args):
@@ -69,6 +71,34 @@ async def test_source_analysis_returns_product_description(api, signup, monkeypa
         "document": {"files": {"files": ("product.txt", content, "text/plain")}},
     }
     response = await api.post("/api/requests/analyze-source", headers=headers, **inputs[source])
+    assert response.status_code == 200, response.text
+    assert response.json()["product_description"] == content
+
+
+@pytest.mark.parametrize("homepage", [
+    "<main><p>{content}</p><a href='/about'>About</a><a href='/contact'>Contact</a></main>",
+    "<main><div>{content}</div></main>",
+])
+async def test_website_analysis_includes_homepage_text(api, signup, monkeypatch, homepage):
+    headers, _ = await signup("website-intake@example.com")
+    content = "Dispatch software for commercial solar installers."
+    secondary_page = "<p>General information about our company. </p>" * 100
+
+    def fetch(request):
+        html = homepage.format(content=content) if request.url.path == "/" else secondary_page
+        return httpx.Response(200, text=html, headers={"content-type": "text/html"})
+
+    def client(**kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(fetch), **kwargs)
+
+    async def complete(_model, _system, prompt, *_args):
+        assert content in prompt
+        return json.dumps({"product_description": content})
+
+    monkeypatch.setattr(scraper, "GuardedAsyncClient", client)
+    monkeypatch.setattr(scraper, "ENABLE_PLAYWRIGHT", False)
+    monkeypatch.setattr(llm, "complete", complete)
+    response = await api.post("/api/requests/analyze-source", headers=headers, data={"urls": "https://example.com"})
     assert response.status_code == 200, response.text
     assert response.json()["product_description"] == content
 

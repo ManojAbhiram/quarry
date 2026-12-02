@@ -40,9 +40,6 @@ def _mock_pipeline(monkeypatch, extracted, *, queries=("q1", "q2"), serper=None)
     async def passthrough(leads, *a, **k):
         return leads
 
-    async def save_standalone(*a, **k):
-        return None
-
     monkeypatch.setattr(svc, "normalize_lead_request_payload", normalize)
     monkeypatch.setattr(svc, "_generate_and_store_queries", gen)
     monkeypatch.setattr(svc, "_fetch_all_serper_results", fetch)
@@ -51,7 +48,6 @@ def _mock_pipeline(monkeypatch, extracted, *, queries=("q1", "q2"), serper=None)
     monkeypatch.setattr(svc, "_scrape_and_extract", scrape)
     monkeypatch.setattr(svc, "_enrich_leads_with_decision_makers", passthrough)
     monkeypatch.setattr(svc, "_attach_tech_stacks_to_leads", passthrough)
-    monkeypatch.setattr(svc, "process_and_save_standalone_leads", save_standalone)
     import app.services.company_enrichment as ce
 
     monkeypatch.setattr(ce, "enrich_leads_with_linkedin_firmographics", passthrough)
@@ -117,10 +113,70 @@ async def test_no_serper_results_fails_the_request(request_row, monkeypatch):
     assert (await _status(request_row))["status"] == "Failed"
 
 
+async def test_pipeline_excludes_papers_and_weak_company_matches(request_row, monkeypatch):
+    candidates = [
+        {"title": "Research paper", "url": "https://publisher.test/paper.pdf?download=1"},
+        {"title": "Course", "url": "https://training.test/courses/data-engineering/"},
+        {"title": "Buyer", "url": "https://buyer.test"},
+    ]
+    extracted = [
+        {"company_name": "Journal", "website": "https://publisher.test", "page_url": candidates[0]["url"], "match_score": 90},
+        {"company_name": "Weak match", "website": "https://weak.test", "match_score": 35},
+        {"company_name": "Buyer", "website": "https://buyer.test", "match_score": 80},
+    ]
+    _mock_pipeline(monkeypatch, extracted, serper=candidates)
+
+    assert svc._deduplicate_urls(candidates) == candidates[-1:]
+    results = await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 3})
+    assert [lead["company_name"] for lead in results] == ["Buyer"]
+    assert [lead["title"] for lead in await TABLES["leads"].find()] == ["Buyer"]
+
+
+async def test_pipeline_keeps_company_without_inventing_a_contact(monkeypatch):
+    async def no_search_results(_query):
+        return {"organic": []}
+
+    monkeypatch.setattr(svc, "fetch_leads_from_serper", no_search_results)
+    leads = [{"company_name": "Acme", "website": "https://acme.test", "email": "contact@acme.test"}]
+    result = await svc._enrich_leads_with_decision_makers(leads, {"ideal_lead_profile": "Decision Maker Titles: CTO"}, "r1")
+    assert result[0]["decision_makers"] == []
+    assert result[0]["email"] == "contact@acme.test"
+
+
+async def test_decision_maker_name_and_title_must_appear_in_linked_profile_result(monkeypatch):
+    from app.services import llm
+
+    url = "https://www.linkedin.com/in/sam-patel/"
+    async def extract(**_kwargs):
+        return {"decision_makers": [
+            {"name": "Sam Patel", "title": "Director of Analytics", "linkedin_url": url},
+            {"name": "Sam Patel", "title": "CTO", "linkedin_url": url},
+            {"name": "Sam Patel", "title": "Director of Analytics", "linkedin_url": url + "other"},
+        ]}
+
+    monkeypatch.setattr(llm, "_llm_json_completion", extract)
+    contacts = await llm.extract_decision_makers_from_serper(
+        [{"link": url, "title": "Sam Patel - Director of Analytics at Acme"}], "Acme",
+    )
+    assert [(contact["title"], contact["linkedin_url"]) for contact in contacts] == [("Director of Analytics", url)]
+
+
+def test_competitors_are_close_substitutes_and_unique_by_company():
+    from app.services.product_similarity import qualified_competitors
+
+    candidates = [
+        {"url": "https://vendor.test/news/announcement", "match_score": 95, "reason": "Announcement"},
+        {"url": "https://vendor.test/services", "match_score": 90, "reason": "Same buyer and service"},
+        {"url": "https://www.vendor.test/", "match_score": 85, "reason": "Same vendor"},
+        {"url": "https://tool.test/", "match_score": 65, "reason": "Adjacent software"},
+    ]
+    assert qualified_competitors(candidates) == [candidates[1]]
+
+
 async def test_icp_filter_applied_only_when_enabled(request_row, monkeypatch):
     from app.core.config import settings
 
-    low = {"company_name": "Low", "website": "https://low.test", "source_url": "https://low.test", "match_score": "5"}
+    low = {"company_name": "Low", "website": "https://low.test", "source_url": "https://low.test", "match_score": "58"}
     _mock_pipeline(monkeypatch, [low])
     await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 1})
     assert len(await TABLES["leads"].find()) == 1  # default: non-destructive

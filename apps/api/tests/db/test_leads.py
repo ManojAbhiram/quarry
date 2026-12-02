@@ -145,7 +145,7 @@ async def test_fetch_enrich_map_combines_intake_icp_and_lead_counts(db):
     await product_intake.upsert_product_intake("r1", {"product_name": "Quarry"})
     await icp_profiles.upsert_icp_profile("r1", {"firmographic": {"size": "50"}}, queries=["q"])
     await _seed("r1")
-    got = await _fetch_enrich_map(["r1", "r2"])
+    got = await _fetch_enrich_map([{"_id": "r1"}, {"_id": "r2"}])
     assert got["r1"]["product_intake"] == {"product_name": "Quarry"}
     assert got["r1"]["icp_dimensions"] == {"firmographic": {"size": "50"}}
     assert got["r1"]["leads_agg"]["count"] == 1 and got["r1"]["leads_agg"]["decision_makers_count"] == 1
@@ -159,6 +159,7 @@ async def test_request_status_summary_counts_leads_and_queries(db):
 
     rid = await reqs.insert_complete_lead_request({"title": "t", "queries": ["a", "b"]}, "u1")
     await leads.process_and_save_standalone_leads([{"title": "X", "url": "https://x.com"}], rid, "u1")
+    await _seed(rid, match_score="80")
     got = await get_request_status_summary(rid, "u1")
     assert got == {"request_id": rid, "status": "Pending", "leads_count": 1, "queries_count": 2}
 
