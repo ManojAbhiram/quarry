@@ -124,7 +124,7 @@ Priority key: **P0** launch-critical, **P1** important, **P2** later. Status: **
 | FR‑A5 | Bearer-token access for API clients | P1 | Built |
 | FR‑A6 | Rate limiting on login, register and reset; uniform error messages | P0 | Built |
 | FR‑A7 | Delete account, requests, research data, lists, and sessions; automation and external copies require separate cleanup | P0 | Partial |
-| FR‑A8 | Encrypted personal Serper and direct AI connections with primary and optional fast models | P0 | Partial: OpenRouter model setup enabled; five providers deferred |
+| FR‑A8 | Encrypted personal Serper and direct AI connections with primary and optional fast models | P0 | Implemented for all six supported providers |
 | FR‑A9 | Six-stop introduction for new password and Google accounts, with persisted resume, completion, and dismissal | P1 | Built |
 
 **Acceptance (FR-A4).** A cookie-authenticated POST without a matching `X-CSRF-Token` returns 403. A refresh token
@@ -162,7 +162,7 @@ presented as an access token is rejected. Logout deletes the server-side session
 | FR‑L6 | Per-field provenance: source URL and collection date, shown in the UI | P0 | Built |
 | FR‑L7 | Region flag per lead (EU, UK, CA, IN) with a compliance note | P1 | Built |
 | FR‑L8 | Waterfall email enrichment across scrape, Hunter, Snov and People Data Labs, charged per success | P1 | Built |
-| FR‑L9 | Optional Anthropic batch scoring using the account owner's connection and selected model | P2 | Partial: feature flag and configured Anthropic connection required; new model setup deferred |
+| FR‑L9 | Optional Anthropic batch scoring using the account owner's connection and selected model | P2 | Implemented behind a feature flag, with a configured Anthropic connection required |
 | FR‑L10 | Competitor discovery and comparison for the user's own product | P2 | Built |
 
 ## 5.4 Lists, export and sharing (FR-X)
@@ -235,7 +235,7 @@ presented as an access token is rejected. Logout deletes the server-side session
 ## 6.1 Journey A: first list in one session
 
 1. Sign up (email or Google); new accounts receive a skippable six-stop introduction.
-2. In Account settings, save a personal Serper key and configure an AI connection. For OpenRouter, refresh the public catalogue, select a primary model and optional fast model, and save the model choices. Saving credentials does not test them or start research.
+2. In Account settings, save a personal Serper key and configure an AI connection. Select models from the OpenRouter catalogue or enter model IDs for the other five providers. Saving credentials does not test them or start research.
 3. Create a request: describe the product and buyer. Optionally paste a URL or document to seed the ICP.
 4. Review and edit the generated ICP in the wizard.
 5. See a cost and time estimate. Optionally run a small sample first.
@@ -319,7 +319,7 @@ LLM-extracted contacts is unmeasured. The roadmap proposes a labelled set of 100
 
 # 10. Release plan and open items
 
-The foundation, data trust, outreach, and growth modules are implemented with the limits recorded above. Personal API connections and the account introduction are also implemented. OpenRouter model setup is available; model setup for the other five AI providers remains deferred. Requirements before a hosted launch include:
+The foundation, data trust, outreach, and growth modules are implemented with the limits recorded above. Personal API connections support model setup for all six providers. The account introduction is also implemented. Requirements before a hosted launch include:
 
 | Item | Type | Priority |
 |---|---|---|

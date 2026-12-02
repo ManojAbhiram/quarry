@@ -127,6 +127,26 @@ async def test_metadata_distinguishes_errors_without_echoing_keys(code, state, m
     assert 'echo-secret-key' not in json.dumps(result)
 
 
+@pytest.mark.parametrize(('status', 'metadata', 'expected'), [
+    (403, {'limit_source': 'openrouter_key_limit'}, 'API key spending limit'),
+    (403, {'limit_source': 'openrouter_workspace_budget'}, 'workspace spending limit'),
+    (403, {'limit_source': 'openrouter_guardrail_budget'}, 'guardrail spending limit'),
+    (403, {'patterns': ['private source text']}, 'blocked the submitted content'),
+    (403, {'limit_source': ['private source text']}, 'check model access and guardrails'),
+    (402, {}, 'insufficient credits'),
+])
+async def test_openrouter_generation_reports_actionable_errors_without_echoing_content(status, metadata, expected):
+    def respond(request):
+        assert request.method == 'POST' and request.url.path == '/api/v1/chat/completions'
+        return httpx.Response(status, json={'error': {'message': 'private source text', 'metadata': metadata}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(providers.ProviderError) as error:
+            await providers.generate('openrouter', 'test-key', 'selected-model', 'system', 'prompt', 100, 0, 20, client=client)
+    assert expected in str(error.value)
+    assert 'private source text' not in str(error.value)
+
+
 async def test_anthropic_pagination_and_deduplication(monkeypatch):
     monkeypatch.setitem(providers.METADATA_POLICIES, 'anthropic', 'test-reviewed-policy')
     def respond(request):
@@ -163,7 +183,55 @@ async def register(client, email='new@example.com'):
     return result.json(), {'Authorization': 'Bearer ' + result.json()['access_token']}
 
 
+@pytest.mark.parametrize('provider,primary,fast', [
+    ('openai', 'gpt-4.1', 'gpt-4.1-mini'),
+    ('anthropic', 'claude-sonnet-4-6', None),
+    ('gemini', 'models/gemini-2.5-pro', 'gemini-2.5-flash'),
+    ('groq', 'llama-3.3-70b-versatile', None),
+    ('deepseek', 'deepseek-chat', None),
+])
+async def test_providers_without_discovery_can_save_and_use_model_ids(account_api, monkeypatch, provider, primary, fast):
+    account, auth = await register(account_api)
+    base = '/api/users/me/ai-connection'
+    async def unexpected_inspection(*args, **kwargs):
+        pytest.fail('Saving settings must not call the provider')
+
+    monkeypatch.setattr(providers, 'inspect', unexpected_inspection)
+    saved = await account_api.put(base, headers=auth, json={'provider': provider, 'api_key': 'provider-test-key'})
+    assert saved.status_code == 200
+    revision = saved.json()['revision']
+    invalid = await account_api.put(base, headers=auth, json={
+        'provider': provider, 'primary_model': primary, 'fast_model': 'invalid model ID', 'revision': revision,
+    })
+    assert invalid.status_code == 422
+    chosen = await account_api.put(base, headers=auth, json={
+        'provider': provider, 'primary_model': f' {primary} ', 'fast_model': fast, 'revision': revision,
+    })
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()['ready'] is True
+    assert chosen.json()['models'] == []
+    assert chosen.json()['verification']['inference_tested'] is False
+
+    selected_models = []
+
+    async def generate(selected_provider, key, model, *args):
+        assert (selected_provider, key) == (provider, 'provider-test-key')
+        selected_models.append(model)
+        return json.dumps({'product_description': 'Scheduling for installers'})
+
+    monkeypatch.setattr(providers, 'generate', generate)
+    extraction = await account_api.post('/api/requests/analyze-source', headers=auth, data={
+        'description': 'Scheduling for installers',
+    })
+    assert extraction.status_code == 200, extraction.text
+    assert extraction.json()['product_description'] == 'Scheduling for installers'
+    async with connections.owner_scope(account['user']['id']):
+        await connections.complete('fast', 'system', 'prompt', 100, 0, 20)
+    assert selected_models == [primary, fast or primary]
+
+
 async def test_connection_lifecycle_encrypted_isolated_and_no_guessed_models(account_api, monkeypatch):
+    monkeypatch.setitem(providers.METADATA_POLICIES, 'openai', 'test-reviewed-policy')
     alice, a = await register(account_api, 'alice@example.com')
     bob, b = await register(account_api, 'bob@example.com')
     base = '/api/users/me/ai-connection'

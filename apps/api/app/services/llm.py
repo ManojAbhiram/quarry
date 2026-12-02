@@ -4,6 +4,9 @@ import logging
 import re
 from typing import Any, List,Dict
 
+from pydantic import ValidationError
+
+from app.services.ai_providers import ProviderError
 from app.services.connections import complete, ConnectionRequired
 
 from app.schemas.leads import SearchQueryList
@@ -163,6 +166,7 @@ def describe_llm_failure(exc: BaseException) -> str:
             "empty_response": "The AI provider returned an empty response.",
             "parse_error": "The AI response could not be parsed.",
             "not_an_object": "The AI response was not in the expected format.",
+            "invalid_schema": "The AI response was not in the expected format.",
         }.get(exc.reason, "The AI step failed.")
     return "The AI step failed unexpectedly."
 
@@ -223,6 +227,8 @@ async def _llm_json_completion_checked(
                                      max_tokens, temperature, timeout)
         except ConnectionRequired:
             raise
+        except ProviderError as exc:
+            raise LLMCompletionError("provider_error", str(exc)) from None
         except Exception:
             raise LLMCompletionError("provider_error", "The configured AI provider could not complete the request.") from None
 
@@ -1384,7 +1390,7 @@ Required Fields:
 6. pricing_model: Seat, Usage, Flat, or Open-Core.
 7. current_customers: Named logos or target industry tags, e.g. 'FinTech, HealthTech companies'.
 8. existing_competitors: Known alternatives (free-text).
-9. detailed description of what the product is doing that description is going to help to match the competitors of this product so it should be detailed enough to give a clear pricture.
+9. product_description: A concise description of the product's features and use cases for competitor matching.
 
 Return ONLY a JSON object with these exact keys:
 {{
@@ -1395,7 +1401,7 @@ Return ONLY a JSON object with these exact keys:
   "primary_value_prop": "...",
   "pricing_model": "...",
   "current_customers": "...",
-  "existing_competitors": "..."
+  "existing_competitors": "...",
   "product_description": "..."
 }}
 """
@@ -1403,8 +1409,10 @@ Return ONLY a JSON object with these exact keys:
         model="primary",
         system_prompt=system_prompt,
         user_prompt=user_prompt,
-        max_tokens=800,
-        timeout=30,
+        max_tokens=1600,
+        timeout=45,
+        raise_on_error=True,
+        purpose="product intake extraction",
     )
 
 
@@ -1455,47 +1463,15 @@ Return ONLY a JSON object with these 6 keys.
         user_prompt=user_prompt,
         max_tokens=2400,
         timeout=45,
+        raise_on_error=True,
+        purpose="ICP generation",
     )
     
-    fallback_defaults = {
-        "firmographic": {
-            "value": "• Industry: B2B Technology\n• Company Size: 50-500 employees\n• Geography: North America",
-            "confidence": "High Confidence",
-            "warning": None
-        },
-        "technographic": {
-            "value": "• Cloud Provider: AWS\n• Data Tools: Snowflake, dbt",
-            "confidence": "Medium Confidence",
-            "warning": "Technographic signals have medium confidence based on limited data"
-        },
-        "team_structure": {
-            "value": "• Data Team: 2-10 engineers\n• Decision Maker: VP Analytics, CTO",
-            "confidence": "High Confidence",
-            "warning": None
-        },
-        "buying_signals": {
-            "value": "• Hiring signals: Data Engineers\n• Triggers: Recently funded",
-            "confidence": "Medium Confidence",
-            "warning": "Some intent signals need verification with additional data sources"
-        },
-        "compliance": {
-            "value": "• Compliance: SOC 2, GDPR compliance key",
-            "confidence": "Low Confidence",
-            "warning": "Needs verification — compliance requirements vary significantly by region and industry"
-        },
-        "deployment_pref": {
-            "value": "• Preference: Cloud-native SaaS",
-            "confidence": "High Confidence",
-            "warning": None
-        }
-    }
-
     try:
-        validated = StructuredICP.model_validate(res)
-        return validated.model_dump()
-    except Exception as exc:
-        logger.warning("generate_structured_icp Pydantic validation failed: %s. Using default fallbacks.", exc)
-        return fallback_defaults
+        return StructuredICP.model_validate(res).model_dump()
+    except ValidationError:
+        logger.warning("ICP generation returned a response that did not match the expected schema")
+        raise LLMCompletionError("invalid_schema") from None
 
 
 async def check_icp_consistency(icp: dict) -> dict:

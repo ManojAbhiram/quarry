@@ -6,8 +6,8 @@ Last reviewed: 18 November 2026. Audience: users, administrators, and integratio
 
 1. Open Account. Save a Serper key to enable requested searches. Saving stores it encrypted and leaves it unverified; it never performs a search.
 2. Choose an AI provider and save its key. Replacing the provider/key clears model selections, discovery results and verification.
-3. For OpenRouter, refresh models using its documented anonymous public catalogue; your saved key is not sent. Credential inspection remains unsupported and performs no call. The other providers' protected metadata operations stay deferred, never falling back to generation or search.
-4. Search the discovered catalogue and choose an eligible primary model and optional fast model. Unknown-capability entries are disabled. Fast defaults to primary. Public catalogue access does not authenticate your key or establish model entitlement, account preferences or remaining credits.
+3. For OpenRouter, select **Refresh models** to load its anonymous public catalogue, then choose an eligible primary model and optional fast model.
+4. For OpenAI, Anthropic, Gemini, Groq, and DeepSeek, enter the exact model ID from your provider for each model. Choose a model that accepts and returns text. If you leave the fast model blank, Quarry uses the primary model for both roles.
 5. Save model choices. Explicit research/extraction requests use the selected provider directly and may consume provider credits. There are no automatic inference retries or cross-provider fallbacks.
 6. Disconnect to remove the stored credential, catalogue and selections. Already dispatched requests may finish; queued/background work reloads the owner's current configuration.
 
@@ -17,7 +17,7 @@ Keys are encrypted using the existing application SECRET_KEY. No plaintext keys 
 
 `app/services/ai_providers.py` keeps authenticated `METADATA_POLICIES` empty. OpenRouter has a separate `PUBLIC_CATALOGUE_POLICIES` entry for its documented headerless model-list endpoint. That request cannot use the saved connection key's credits because the transport never sends the key, authentication or cookies. This conclusion applies to the credentials omitted from this request.
 
-OpenRouter supports model selection for explicitly requested AI work. No test generation is required; the key may still be rejected during an explicitly requested AI task. Verify credentials is disabled with an explanation, and the verification API performs no call or catalogue reset. New connections default to the provider with enabled discovery. Other providers explain that model setup is deferred.
+Model selection is available for all six providers. Manually entered model IDs are checked for valid syntax on save. Credentials, model access and available credits stay unverified until you request AI work. Verify credentials is disabled with an explanation, and the verification API performs no call or catalogue reset. New connections default to OpenRouter.
 
 Enable protected metadata only after reviewing its specific endpoint's billing documentation and recording the evidence, or after explicit product-owner approval to relax the restriction. See [provider metadata policy](provider-metadata-policy.md) for sources, exact enabled/disabled routes and the distinction between public discovery and credential verification. Tests injecting protected policies are isolated fixtures, not production approval.
 
@@ -37,6 +37,6 @@ Its SDK is a TypeScript local single-user workbench with process-memory connecti
 
 ## Validation boundaries
 
-Use mocked transports for the six inference contracts, metadata errors/pagination, capability eligibility, encryption, account isolation, stale refreshes, disconnects and worker scope. UI tests cover password entry, deferred setup, disabled unknown models, tour completion/resume/dismissal and failed persistence. Live account entitlements, credits and provider protocol compatibility are not established by these offline checks.
+Use mocked transports for the six inference contracts, metadata errors/pagination, capability eligibility, encryption, account isolation, stale refreshes, disconnects and worker scope. UI tests cover password entry, manual model setup, disabled unknown models, tour completion/resume/dismissal and failed persistence. Live account entitlements, credits and provider protocol compatibility are not established by these offline checks.
 
 Optional Claude batch scoring also requires the user's Anthropic connection and selected fast/primary model. The feature flag controls availability, not credentials; batch collection is restricted to batches submitted by that Quarry account. Previous batches created with an operator key are not automatically imported.

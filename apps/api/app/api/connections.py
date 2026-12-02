@@ -30,10 +30,14 @@ class TourUpdate(BaseModel):
     revision: int = Field(ge=0)
 
 
+def _has_model_catalogue(provider: str) -> bool:
+    return provider in ai_providers.METADATA_POLICIES or provider in ai_providers.PUBLIC_CATALOGUE_POLICIES
+
+
 def connection_status(user):
     connection = user.get('ai_connection')
     providers = [{'id': key, 'name': value['name'],
-                  'metadata_available': key in ai_providers.METADATA_POLICIES or key in ai_providers.PUBLIC_CATALOGUE_POLICIES,
+                  'metadata_available': _has_model_catalogue(key),
                   'verification_available': key in ai_providers.METADATA_POLICIES,
                   'public_catalogue': key in ai_providers.PUBLIC_CATALOGUE_POLICIES}
                  for key, value in ai_providers.PROVIDERS.items()]
@@ -70,10 +74,15 @@ async def save_connection(body: ConnectionUpdate, user=Depends(get_current_user)
         else:
             if not old or old.get('provider') != body.provider:
                 raise HTTPException(422, 'Enter a key for this provider first.')
-            eligible = {m['id'] for m in old.get('models', []) if m['eligible']}
-            if body.primary_model not in eligible or (body.fast_model and body.fast_model not in eligible):
-                raise HTTPException(422, 'Choose compatible models from this connection’s refreshed catalogue.')
-            connection = {**old, 'primary_model': body.primary_model, 'fast_model': body.fast_model or body.primary_model}
+            primary = (body.primary_model or '').strip()
+            fast = (body.fast_model or '').strip() or primary
+            if _has_model_catalogue(body.provider):
+                eligible = {m['id'] for m in old.get('models', []) if m['eligible']}
+                if primary not in eligible or fast not in eligible:
+                    raise HTTPException(422, 'Choose compatible models from this connection’s refreshed catalogue.')
+            elif not all(ai_providers.MODEL_ID_PATTERN.fullmatch(model) for model in (primary, fast)):
+                raise HTTPException(422, 'Enter a valid primary model ID and, optionally, a valid fast model ID without spaces.')
+            connection = {**old, 'primary_model': primary, 'fast_model': fast}
         return {'ai_connection': {**connection, 'revision': uuid4().hex}}
     updated = await TABLES['users'].modify(str(user['_id']), update)
     return connection_status(updated)

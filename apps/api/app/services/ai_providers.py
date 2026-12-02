@@ -9,6 +9,8 @@ from urllib.parse import quote
 import httpx
 import re
 
+MODEL_ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}')
+
 PROVIDERS = {
     'openai': {'name': 'OpenAI', 'base': 'https://api.openai.com/v1'},
     'anthropic': {'name': 'Anthropic / Claude', 'base': 'https://api.anthropic.com/v1'},
@@ -49,6 +51,12 @@ class ProviderError(Exception):
             'rate_limited': 'The provider is throttling requests. Try again later.',
             'temporarily_unavailable': 'The provider is temporarily unavailable.',
             'invalid_response': 'The provider returned an unsupported response.',
+            'openrouter_credits': 'OpenRouter reports insufficient credits. Check your OpenRouter balance.',
+            'openrouter_key_budget': 'The OpenRouter API key spending limit was reached. Check that key’s budget and reset date in OpenRouter.',
+            'openrouter_workspace_budget': 'The OpenRouter workspace spending limit was reached. Ask the workspace admin to check its budget and reset date.',
+            'openrouter_guardrail_budget': 'An OpenRouter guardrail spending limit was reached. Ask the workspace admin to review the guardrail budget.',
+            'openrouter_content_blocked': 'OpenRouter blocked the submitted content under a content policy. Review the source or enter your own product description.',
+            'openrouter_forbidden': 'OpenRouter rejected the request (403). In OpenRouter, check model access and guardrails for the API key saved in Quarry, plus its spending limit.',
         }.get(state, 'The provider could not complete this request.'))
 
 
@@ -60,7 +68,36 @@ def headers(provider: str, key: str) -> dict:
     return {'Authorization': f'Bearer {key}'}
 
 
-async def _request(client, method, url, *, anonymous=False, **kwargs):
+def _openrouter_forbidden_state(response):
+    fallback = 'openrouter_forbidden'
+    if len(response.content) > 64 * 1024:
+        return fallback
+    try:
+        body = response.json()
+    except ValueError:
+        return fallback
+    error = body.get('error') if isinstance(body, dict) else None
+    metadata = error.get('metadata') if isinstance(error, dict) else None
+    if not isinstance(metadata, dict):
+        return fallback
+
+    # Read only known classifications. Provider messages and pattern values can echo private content.
+    limit_source = metadata.get('limit_source')
+    if isinstance(limit_source, str):
+        budget_state = {
+            'openrouter_key_limit': 'openrouter_key_budget',
+            'openrouter_workspace_budget': 'openrouter_workspace_budget',
+            'openrouter_guardrail_budget': 'openrouter_guardrail_budget',
+        }.get(limit_source)
+        if budget_state:
+            return budget_state
+    patterns = metadata.get('patterns')
+    if isinstance(patterns, list) and patterns:
+        return 'openrouter_content_blocked'
+    return fallback
+
+
+async def _request(client, method, url, *, anonymous=False, openrouter_generation=False, **kwargs):
     try:
         if anonymous:
             # Also strip inherited client auth/cookies; never upgrade an anonymous
@@ -72,6 +109,10 @@ async def _request(client, method, url, *, anonymous=False, **kwargs):
         else:
             response = await client.request(method, url, follow_redirects=False, **kwargs)
         if not 200 <= response.status_code < 300:
+            if openrouter_generation and response.status_code == 403:
+                raise ProviderError(_openrouter_forbidden_state(response))
+            if openrouter_generation and response.status_code == 402:
+                raise ProviderError('openrouter_credits')
             state = {401: 'rejected_credentials', 403: 'insufficient_permissions', 429: 'rate_limited'}.get(
                 response.status_code, 'temporarily_unavailable')
             raise ProviderError(state)
@@ -85,7 +126,7 @@ async def _request(client, method, url, *, anonymous=False, **kwargs):
 
 def normalize_model(provider: str, raw: dict) -> dict | None:
     identifier = raw.get('id') or raw.get('name')
-    if not isinstance(identifier, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}', identifier):
+    if not isinstance(identifier, str) or not MODEL_ID_PATTERN.fullmatch(identifier):
         return None
     if raw.get('active') is False or raw.get('status') in ('retired', 'inactive'):
         return None
@@ -241,7 +282,10 @@ async def generate(provider, key, model, system, prompt, max_tokens, temperature
             if model == 'anthropic/claude-haiku-5.5':
                 # Optional reasoning can exhaust this model's completion budget before it finishes the response.
                 body['reasoning'] = {'effort': 'none'}
-    data = await _request(client, 'POST', base + path, headers=headers(provider, key), json=body)
+    data = await _request(
+        client, 'POST', base + path, openrouter_generation=provider == 'openrouter',
+        headers=headers(provider, key), json=body,
+    )
     try:
         if provider == 'anthropic':
             return ''.join(block['text'] for block in data['content'] if block.get('type') == 'text')

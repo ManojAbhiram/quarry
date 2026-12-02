@@ -114,17 +114,15 @@ For an existing account, enter **Email** and **Password** and select **Sign in**
 ### Connect Your AI Provider
 
 1. In **Account settings**, open **AI provider**.
-2. Choose **OpenRouter**, enter your **AI provider API key**, and select **Save connection**. Saving encrypts the key without verifying credentials or running generation.
-3. Select **Refresh models** to retrieve OpenRouter's public catalogue. Your saved key is not sent with this request.
-4. Use **Search models** to find an eligible **Primary model**. Models with unknown compatibility are disabled.
-5. Optionally choose a **Fast model**, or leave **Use primary model** selected.
+2. Choose your provider, enter your **AI provider API key**, and select **Save connection**. Saving encrypts the key without verifying credentials or running generation.
+3. For OpenRouter, select **Refresh models**, then choose an eligible **Primary model** from the public catalogue.
+4. For OpenAI, Anthropic, Gemini, Groq, and DeepSeek, enter the exact ID of a text model your provider account can use.
+5. Optionally set a **Fast model**. If you leave it blank, Quarry uses the primary model.
 6. Select **Save models**. AI-assisted tasks use these choices when you explicitly request work and may consume provider credits.
 
 Public model discovery does not confirm that your key is valid, funded, or entitled to use a model. **Verify credentials** is unavailable and does not run a test generation. An AI task may therefore report an access or quota error even after setup.
 
-OpenAI, Anthropic, Gemini, Groq, and DeepSeek appear as direct provider adapters, but their model setup is deferred under Quarry's metadata policy. You may save a key for later; it will not enable AI work without model selection. Choose OpenRouter to complete setup with the currently enabled discovery flow.
-
-Replacing a provider or key clears the old catalogue and model choices; repeat refresh and selection. **Disconnect provider** removes the stored connection. Work already sent to a provider may finish; queued work reloads your current settings. See [Personal API Connections](../user-api-connections.md).
+Replacing a provider or key clears the old catalogue and model choices. Set the models again after saving the new key. **Disconnect provider** removes the stored connection. Work already sent to a provider may finish. Queued work reloads your current settings. See [Personal API Connections](../user-api-connections.md).
 
 ### Your Account Introduction
 
@@ -832,8 +830,8 @@ Start with replies, bounces, opt-outs, and failed work. Refresh stale contact ch
 | Sign-in fails repeatedly | Check credentials, use password reset if needed, and respect any retry delay |
 | Reset/invitation email does not arrive | Check spam and address spelling, then ask your administrator about email delivery |
 | Search-key warning remains | Save your personal key in Account settings; saving does not verify it. Check key accuracy and provider quota if an explicit search fails |
-| AI work requires a connection | Save an OpenRouter key, refresh models, select a primary model, and save models in Account settings |
-| Model discovery is unavailable | Model setup for five providers is deferred; choose OpenRouter for enabled public discovery |
+| AI work requires a connection | Save your provider key and a primary model in Account settings |
+| Model discovery is unavailable | Enter the exact model ID from your provider in Account settings |
 | Catalogue loaded but AI work fails | Public discovery does not validate credentials or access; check your provider account, key, model permissions, and credits |
 | PDF yields little product text | Use a text-based document, OCR a scan, or paste a concise description |
 | Website/documents do not appear combined | Review structured product fields after each source action and add missing facts |
