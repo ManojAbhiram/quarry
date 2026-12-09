@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { Download, Loader2, RefreshCw, Users } from 'lucide-react'
 import { api } from '../../api'
 import { decorateDecisionMakerContacts } from '../../utils/decisionMakers'
-import { Button, EmptyState, ErrorState } from '../../components/kit'
+import { Button, EmptyState, ErrorState, useToast } from '../../components/kit'
 import { leadKey, matchScore, PAGE_SIZE, pageSlice } from './leadHelpers'
 import { Dash, EmailStatusBadge, ExtLink, ScoreBar, SearchInput, SelectFilter, Tag } from './ui'
 import Provenance from '../../components/Provenance'
@@ -18,10 +18,9 @@ const SENIORITY = {
   Manager: (t) => t.includes('manager'),
 }
 
-const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
-
-/** Decision makers for one company at a time, with filters, a local CSV export and the full server export. */
+/** Decision makers for one company at a time, with filters and server exports. */
 export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmError, onRefresh, company: selectedCompany, onSelectCompany, personaOptions, requestId, isRunning }) {
+  const toast = useToast()
   const [search, setSearch] = useState('')
   const [companySearch, setCompanySearch] = useState('')
   const [seniority, setSeniority] = useState('All')
@@ -30,6 +29,7 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   const [selected, setSelected] = useState([])
   const [page, setPage] = useState(1)
   const [enrollOpen, setEnrollOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [sequences, setSequences] = useState([])
   useEffect(() => {
     if (!enrollOpen) return
@@ -38,6 +38,7 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
 
   const hasServerData = Object.keys(dmDataMap).length > 0
   const lead = leads.find((l) => leadKey(l) === selectedCompany) || leads[0]
+  const leadId = lead?.id || lead?._id
   const company = lead ? leadKey(lead) : selectedCompany
 
   const contacts = useMemo(
@@ -68,16 +69,15 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
     .filter((c) => selected.includes(c.name) && c.email)
     .map((c) => ({ email: c.email, name: c.name, title: c.title, company: lead?.title || company, lead_id: lead?.id || lead?._id }))
 
-  const exportCsv = () => {
-    if (contacts.length === 0) return
-    const header = 'Name,Title,Email,LinkedIn URL,Company\n'
-    const rows = contacts.map((c) => [c.name, c.title, c.email, c.linkedin_url, company].map(csvCell).join(',')).join('\n')
-    const url = window.URL.createObjectURL(new Blob([header + rows], { type: 'text/csv' }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${company || 'contacts'}_decision_makers.csv`
-    a.click()
-    window.URL.revokeObjectURL(url)
+  const exportCsv = async () => {
+    setExporting(true)
+    try {
+      await api.exportDecisionMakers(requestId, 'csv', leadId)
+    } catch (err) {
+      toast.push({ type: 'error', message: err.message || 'Could not export this company.' })
+    } finally {
+      setExporting(false)
+    }
   }
 
   if (leads.length === 0) {
@@ -101,8 +101,8 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
             {!dmLoading && <RefreshCw aria-hidden="true" className="h-4 w-4" />}
             Refresh
           </Button>
-          <Button variant="secondary" onClick={exportCsv} disabled={contacts.length === 0}>
-            <Download aria-hidden="true" className="h-4 w-4" />
+          <Button variant="secondary" onClick={exportCsv} loading={exporting} disabled={!leadId || contacts.length === 0}>
+            {!exporting && <Download aria-hidden="true" className="h-4 w-4" />}
             This company (CSV)
           </Button>
           <ExportMenu label="Export all" exporter={(format) => api.exportDecisionMakers(requestId, format)} />

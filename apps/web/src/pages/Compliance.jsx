@@ -135,7 +135,7 @@ function ErasureTool({ onDone }) {
   }
 
   return (
-    <Section id="erasure" title="Erase a person" description="Delete everything you hold about someone, found by their email address. The action is recorded in the audit log without their address." icon={Eraser} danger>
+    <Section id="erasure" title="Erase a person" description="Remove matching research contacts, outreach records, and stored webhook copies from your Quarry account. The audit log records the action with a masked address." icon={Eraser} danger>
       <form onSubmit={ask} noValidate className="space-y-4">
         <Field id="erase-email" label="Email address" type="email" className="sm:max-w-md" value={email} error={error} disabled={busy} onChange={(e) => { setEmail(e.target.value); setError(''); setResult(null) }} />
         <label className="flex items-center gap-2 text-sm text-ink">
@@ -147,9 +147,10 @@ function ErasureTool({ onDone }) {
       {result && (
         <p role="status" className="mt-4 rounded-md bg-ok-soft p-3 text-sm text-ok">
           Deleted {result.decision_makers_deleted} contact{result.decision_makers_deleted === 1 ? '' : 's'}, cleared the email from {result.leads_email_cleared} lead{result.leads_email_cleared === 1 ? '' : 's'}.
+          {result.outreach_enrollments_deleted > 0 && ` Removed ${result.outreach_enrollments_deleted} outreach enrollment${result.outreach_enrollments_deleted === 1 ? '' : 's'} and the associated message history.`}
         </p>
       )}
-      <ConfirmDialog open={confirm} destructive loading={busy} title="Erase this person’s data?" description={`All contacts with ${email.trim()} are deleted and their email is removed from your leads. This cannot be undone.`} confirmLabel="Erase" onConfirm={run} onCancel={() => setConfirm(false)} />
+      <ConfirmDialog open={confirm} destructive loading={busy} title="Erase this person’s data?" description={`Permanently erase matching records for ${email.trim()} from this Quarry account.`} confirmLabel="Erase" onConfirm={run} onCancel={() => setConfirm(false)} />
     </Section>
   )
 }

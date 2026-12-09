@@ -7,8 +7,6 @@ sync status.
 from app import jobs
 from app.core.logger import logger
 from app.crm import service
-from app.db.decision_makers import get_decision_makers_for_lead
-from app.db.leads import get_leads_by_ids
 
 CRM_PUSH = "crm.push"
 CRM_PUSH_MAX_ATTEMPTS = 2
@@ -47,10 +45,10 @@ async def handle_crm_push(payload: dict) -> dict:
         raise jobs.PermanentJobError("The CRM connection no longer exists")
     connector = None
     try:
-        leads = await get_leads_by_ids(lead_ids, None)
-        dms = {x["_id"]: await get_decision_makers_for_lead(x["_id"]) for x in leads}
         connector = service.make_connector(conn)
-        out = await service.push_leads(conn, connector, leads, dms, only_failed=bool(payload.get("only_failed")))
+        out = await service.push_leads(
+            conn, connector, lead_ids, only_failed=bool(payload.get("only_failed")), actor_id=payload["user_id"],
+        )
     except Exception as exc:  # noqa: BLE001 - never leave leads looking "in progress" forever
         logger.exception("CRM push job failed")
         await service.fail_unfinished(conn["_id"], lead_ids, f"The push did not finish: {exc}")

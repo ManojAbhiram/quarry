@@ -285,9 +285,11 @@ async def do_unsubscribe(data: dict) -> None:
     await service.stop_enrollments_for(owner, email, "unsubscribed")
     if enr:
         last = int(enr.get("step_index") or 1) - 1
-        await _msgs.insert({"enrollment_id": enr["_id"], "direction": "unsubscribe", "message_id": None,
-                            "step": max(0, last), "created_at": datetime.utcnow(), "user_id": owner})
-    await service._emit(owner, "outreach.unsubscribe", {"email": email})
+        if await service.record_enrollment_message({
+            "enrollment_id": enr["_id"], "direction": "unsubscribe", "message_id": None,
+            "step": max(0, last), "created_at": datetime.utcnow(), "user_id": owner,
+        }):
+            await service._emit(owner, "outreach.unsubscribe", {"email": email})
 
 
 @public_router.get("/unsubscribe/{token}")
@@ -316,6 +318,8 @@ async def open_pixel(token: str):
     if data:
         enr = await _enr.get(_id=data["e"])
         if enr:
-            await _msgs.insert({"enrollment_id": enr["_id"], "direction": "open", "message_id": None, "step": data["s"],
-                                "created_at": datetime.utcnow(), "user_id": enr["user_id"]})
+            await service.record_enrollment_message({
+                "enrollment_id": enr["_id"], "direction": "open", "message_id": None, "step": data["s"],
+                "created_at": datetime.utcnow(), "user_id": enr["user_id"],
+            })
     return Response(_GIF, media_type="image/gif", headers={"Cache-Control": "no-store"})

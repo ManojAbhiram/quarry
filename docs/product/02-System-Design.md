@@ -347,7 +347,7 @@ pinning remain open. See document 04.
 | Hard-bounce rate above 2% (min 20 sent) | Mailbox auto-paused with a reason; resumed manually |
 | Webhook endpoint down | Backoff retries over about 14 hours, delivery log visible |
 | Queue write failure on launch | Falls back to in-process background task (does not survive restart) |
-| Deleting a request or account | Research leads, decision makers, and enrichments are deleted; account deletion also removes lists and sessions. Shared company facts are kept; automation resources and external copies need separate cleanup |
+| Deleting a request or account | Request deletion removes its research and sharing references. Account deletion also removes owned lists, sessions, jobs, and automation in one transaction. Workspaces with other members keep their shared resources and must have a remaining owner. External copies follow the operations runbook |
 
 # 8. Observability
 

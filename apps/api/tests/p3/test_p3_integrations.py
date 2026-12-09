@@ -6,6 +6,7 @@ import pytest
 from app.db.models import TABLES
 from app.integrations import webhooks
 from app.outreach import deps
+from app.suppression import add_suppression
 
 
 class FakePoster:
@@ -210,6 +211,30 @@ async def test_webhook_export_queues_leads_to_chosen_hook(api, signup, poster):
     await webhooks.deliver_pending()
     payload = json.loads(poster.calls[0][1])
     assert payload["event"] == "leads.export" and len(payload["data"]["leads"]) == 3
+
+
+async def test_integration_exports_apply_suppression_at_read_and_delivery(api, signup, poster):
+    headers, uid = await signup()
+    request_id, lead_ids = await seed(uid)
+    await TABLES["leads"].update(lead_ids[2], {"decision_makers": [{"name": "Private", "email": "dm@c0.test"}]})
+    await add_suppression(uid, "c0.test")
+    key = (await api.post("/api/integrations/api-keys", headers=headers, json={})).json()["key"]
+    public_headers = {"X-API-Key": key}
+    public = await api.get(f"/api/public/v1/requests/{request_id}/leads", headers=public_headers)
+    assert public.json()["total"] == 2
+    assert "dm@c0.test" not in public.text
+    assert (await api.get(f"/api/public/v1/leads/{lead_ids[0]}", headers=public_headers)).status_code == 404
+
+    csv = await api.get(f"/api/integrations/export/request/{request_id}.csv", headers=headers)
+    assert "x@c0.test" not in csv.text and "x@c2.test" in csv.text
+    hook = (await api.post("/api/integrations/webhooks", headers=headers, json={"url": "https://hooks.example.test/in"})).json()
+    queued = await api.post("/api/integrations/export", headers=headers, json={
+        "source": "request", "id": request_id, "destination": "webhook", "webhook_id": hook["_id"],
+    })
+    assert queued.json() == {"queued": 1, "leads": 2}
+    await add_suppression(uid, "x@c1.test")
+    await webhooks.deliver_pending()
+    assert [row["id"] for row in json.loads(poster.calls[0][1])["data"]["leads"]] == [lead_ids[2]]
 
 
 # ------------------------------------------------------------------ deps adapter

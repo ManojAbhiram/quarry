@@ -89,10 +89,11 @@ async def is_suppressed(owner_id: str, email: str) -> bool:
     return (await load_matcher(owner_id)).matches(email)
 
 
-async def add_suppression(owner_id: str, email_or_domain: str, reason: str = "", source: str = "manual") -> dict:
+async def add_suppression(owner_id: str, email_or_domain: str, reason: str = "", source: str = "manual", *,
+                          session=None) -> dict:
     """Add an email or domain. Idempotent: adding an existing entry returns it unchanged."""
     kind, value = normalize(email_or_domain)
-    existing = await _table.get(owner_id=str(owner_id), value=value)
+    existing = await _table.get(owner_id=str(owner_id), value=value, session=session)
     if existing:
         return existing
     doc = {
@@ -100,7 +101,7 @@ async def add_suppression(owner_id: str, email_or_domain: str, reason: str = "",
         "reason": (reason or "").strip()[:300], "source": source if source in SOURCES else "manual",
         "created_at": datetime.utcnow(),
     }
-    doc["_id"] = await _table.insert(doc)
+    doc["_id"] = await _table.insert(doc, session=session)
     return doc
 
 
