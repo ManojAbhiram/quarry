@@ -157,8 +157,11 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             })
             invite = urlsplit(invitation["invite_url"])
             await member.goto(f"{invite.path}?{invite.query}")
-            await member.get_by_role("button", name="Accept invitation").click()
+            async with member.expect_response("**/api/orgs/invites/accept") as accepted:
+                await member.get_by_role("button", name="Accept invitation").click()
+            assert (await accepted.value).ok
             await member.wait_for_url("**/team")
+            await expect(member.get_by_text("Manage Shared team: members, invites and shared work.")).to_be_visible()
 
             for route, title, detail in (
                 ("/lead-requests", "Browser research", "Companies"),

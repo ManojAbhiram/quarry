@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { ToastProvider } from '../components/kit'
 
 vi.mock('../api', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }, getActiveOrgId: () => '' }))
-vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', email: 'me@x.com', name: 'Me' } }) }))
+const signedInUser = { id: 'u1', email: 'me@x.com', name: 'Me' }
+const auth = { user: signedInUser, loading: false }
+vi.mock('../context/AuthContext', () => ({ useAuth: () => auth }))
 const org = { orgs: [], activeOrg: null, role: null, switchOrg: vi.fn(), refresh: vi.fn(async () => []), can: () => true }
 vi.mock('../context/OrgContext', () => ({ useOrg: () => org }))
 
@@ -24,6 +26,8 @@ const wrap = (ui, path = '/') =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.removeItem('pending_invite')
+  Object.assign(auth, { user: signedInUser, loading: false })
   Object.assign(org, { orgs: [], activeOrg: null, role: null, can: () => true })
 })
 
@@ -201,13 +205,27 @@ describe('Integrations', () => {
 })
 
 describe('AcceptInvite', () => {
+  it('waits for session restoration before saving an invite for sign-in', () => {
+    Object.assign(auth, { user: null, loading: true })
+    wrap(<AcceptInvite />, '/invite?token=abcdefghijk')
+    expect(localStorage.getItem('pending_invite')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument()
+  })
+
+  it('saves the invite for a signed-out visitor', () => {
+    auth.user = null
+    wrap(<AcceptInvite />, '/invite?token=abcdefghijk')
+    expect(localStorage.getItem('pending_invite')).toBe('abcdefghijk')
+    expect(screen.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  })
+
   it('accepts the invite token and switches into the organization', async () => {
     api.post.mockResolvedValue({ id: 'o1', name: 'Acme' })
     const user = userEvent.setup()
     wrap(<AcceptInvite />, '/invite?token=abcdefghijk')
     await user.click(screen.getByRole('button', { name: 'Accept invitation' }))
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/orgs/invites/accept', { token: 'abcdefghijk' }))
-    await waitFor(() => expect(org.switchOrg).toHaveBeenCalledWith('o1'))
+    await waitFor(() => expect(org.switchOrg).toHaveBeenCalledWith('o1', { reload: false }))
   })
 
   it('shows the server error when the invite is invalid', async () => {
