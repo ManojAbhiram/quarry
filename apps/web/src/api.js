@@ -251,7 +251,11 @@ export const api = {
 
   exportCompanies: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/companies?format=${format}`, `quarry_companies_${requestId}.${format}`),
   exportCompetitors: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/competitors?format=${format}`, `quarry_competitors_${requestId}.${format}`),
-  exportDecisionMakers: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/decision-makers?format=${format}`, `quarry_all_decision_makers_${requestId}.${format}`),
+  exportDecisionMakers: (requestId, format = 'csv', leadId) => {
+    const params = new URLSearchParams({ format })
+    if (leadId) params.set('lead_id', leadId)
+    return requestDownload(`/leads/${encodeURIComponent(requestId)}/export/decision-makers?${params}`, `quarry_${leadId || 'all'}_decision_makers_${requestId}.${format}`)
+  },
 
   // Email Verification
   verifyEmail: (email) => request('POST', '/leads/verify-email', { email }),

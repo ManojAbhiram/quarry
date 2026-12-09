@@ -82,6 +82,14 @@ async def deliver(hook: dict, payload: dict, client: Optional[httpx.AsyncClient]
 
 async def emit_event(user_id: str, event: str, data: dict) -> int:
     """Deliver `event` to every active subscription visible to this user. Returns the number delivered."""
+    if event == "lead.created" and data.get("lead"):
+        from app.compliance.exports import lead_is_suppressed, matcher_for
+
+        snapshot = data["lead"]
+        current = await TABLES["leads"].get(_id=snapshot.get("id"), user_id=user_id)
+        if not current or lead_is_suppressed(await matcher_for(user_id), current):
+            return 0
+        data = {**data, "lead": {**snapshot, "email": current.get("email")}}
     payload = {"event": event, **data, "emitted_at": datetime.utcnow().isoformat()}
     delivered = 0
     for scope in await _scopes_for_user(user_id):

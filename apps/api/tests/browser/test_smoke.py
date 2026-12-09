@@ -38,10 +38,12 @@ async def origin(tmp_path, monkeypatch):
         return FileResponse(file, headers={"Content-Security-Policy": csp})
 
     async def direct_pipeline(request_id, companies, roles, user_id, search_key):
-        await TABLES["leads"].insert({
+        lead_id = await TABLES["leads"].insert({
             "request_id": request_id, "user_id": user_id, "title": companies[0],
             "url": "https://acme.example/", "enrichment_status": "enriched",
         })
+        for name, email in (("Visible Contact", "visible@acme.example"), ("Suppressed Contact", "hidden@acme.example")):
+            await TABLES["decision_makers"].insert({"lead_id": lead_id, "name": name, "title": "CTO", "email": email})
         await update_request_status(request_id, "Completed", time_taken=1)
 
     monkeypatch.setattr(leads, "run_direct_companies_background", direct_pipeline)
@@ -146,6 +148,15 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
                 await owner.get_by_role("button", name="CSV (.csv)", exact=True).click()
             download = await result.value
             assert "Acme Browser" in (await download.path()).read_text(encoding="utf-8-sig")
+
+            await post(owner, "/api/compliance/suppressions", {"value": "hidden@acme.example"})
+            await owner.get_by_role("tab", name="Decision makers").click()
+            async with owner.expect_download() as result:
+                await owner.get_by_role("button", name="This company (CSV)").click()
+            csv_path = await (await result.value).path()
+            csv = csv_path.read_text(encoding="utf-8-sig")
+            assert "visible@acme.example" in csv
+            assert "hidden@acme.example" not in csv
 
             lead_list = await post(owner, "/api/lists", {"name": "Browser leads"})
             for kind, resource_id in (("request", draft["id"]), ("list", lead_list["_id"])):

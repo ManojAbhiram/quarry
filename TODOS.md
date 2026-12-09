@@ -3,9 +3,17 @@
 ## Infrastructure
 
 * Configure the hosted environment's TLS and HSTS, managed secrets, backup and retention schedules, and operator alerts.
-* Test restore on the target host and confirm CI secret scanning runs on the next pull request.
+* Test restore on the target host.
 
 ## Completed
+
+### Verify CI secret scanning
+
+GitHub Actions ran secret scanning on pull request #6 and in the subsequent develop CI run.
+
+### Complete in-app account cleanup, export suppression and person erasure
+
+Account deletion removes owned automation and integration data. Server exports, public API reads, lead webhooks and HubSpot pushes check suppression. Person erasure clears matching research, outreach history and stored webhook copies. External copies and backup restoration follow the operations runbook.
 ### Close the DNS-rebinding gap in the private-address guard (pre-hosting blocker)
 
 **What:** Make the guard connect to the IP address it checked, so a DNS server that answers differently on the second lookup cannot redirect a request to an internal address.

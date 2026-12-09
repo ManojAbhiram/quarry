@@ -188,6 +188,9 @@ async def sync_status(list_id: str = Query(...), ws: Workspace = Depends(get_wor
             "last_attempt_at": r["last_attempt_at"].isoformat() if r and r.get("last_attempt_at") else None,
         })
     counts = {s: sum(1 for x in out if x["status"] == s) for s in ("synced", "failed", "not_synced")}
+    skipped = sum(x["status"] == "skipped" for x in out)
+    if skipped:
+        counts["skipped"] = skipped
     counts["in_progress"] = sum(1 for x in out if x["status"] in service.IN_PROGRESS)
     return {"list_id": list_id, "counts": counts, "leads": out}
 

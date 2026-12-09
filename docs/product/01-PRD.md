@@ -122,7 +122,7 @@ Priority key: **P0** launch-critical, **P1** important, **P2** later. Status: **
 | FR‑A4 | HttpOnly cookie sessions with rotating refresh tokens and CSRF protection on writes | P0 | Built |
 | FR‑A5 | Bearer-token access for API clients | P1 | Built |
 | FR‑A6 | Rate limiting on login, register and reset; uniform error messages | P0 | Built |
-| FR‑A7 | Delete account, requests, research data, lists, and sessions; automation and external copies require separate cleanup | P0 | Partial |
+| FR‑A7 | Delete the account and its Quarry-owned research, lists, sessions, jobs, and automation. Transfer ownership of any shared workspace with a sole owner before deletion | P0 | Built |
 | FR‑A8 | Encrypted personal Serper and direct AI connections with primary and optional fast models | P0 | Implemented for all six supported providers |
 | FR‑A9 | Six-stop introduction for new password and Google accounts, with persisted resume, completion, and dismissal | P1 | Built |
 
@@ -172,7 +172,7 @@ presented as an access token is rejected. Logout deletes the server-side session
 | FR‑X2 | Export companies, competitors, decision makers and lists as CSV, XLSX or PDF | P0 | Built |
 | FR‑X3 | CSV carries a source-notice line and opt-out instruction | P1 | Built |
 | FR‑X4 | Share requests and lists with a workspace (read access for teammates) | P1 | Built |
-| FR‑X5 | Standard server company, contact, and list exports apply owner suppression checks; local CSV and integration handoffs require separate review | P0 | Partial |
+| FR‑X5 | Apply suppression to server exports, including single-company CSV, public API reads, lead webhooks, and CRM pushes | P0 | Built |
 
 ## 5.5 Outreach (FR-O)
 
@@ -220,9 +220,9 @@ presented as an access token is rejected. Logout deletes the server-side session
 
 | ID | Requirement | Pri | Status |
 |---|---|---|---|
-| FR‑C1 | Owner-scoped suppression ledger checked before supported enrichment, standard server exports, and send operations | P0 | Built |
+| FR‑C1 | Owner-scoped suppression ledger checked before supported enrichment, exports, integration handoffs, and sending | P0 | Built |
 | FR‑C2 | Public opt-out page and signed opt-out links | P0 | Built |
-| FR‑C3 | Owner-scoped erasure of matching decision makers and company contact fields; external copies and outreach history require separate handling | P0 | Partial |
+| FR‑C3 | Owner-scoped erasure by email clears matching research, outreach enrollments and messages, and stored webhook copies | P0 | Built |
 | FR‑C4 | Audit log of compliance-relevant actions | P0 | Built |
 | FR‑C5 | 30-day retention purge for rejected and unpromoted leads | P1 | Built |
 | FR‑C6 | Reject and restore a lead | P1 | Built |
@@ -256,7 +256,7 @@ presented as an access token is rejected. Logout deletes the server-side session
 
 1. The recipient clicks Unsubscribe in the footer or the one-click header.
 2. A signed token adds them to the sender's suppression ledger and records an audit entry.
-3. Supported enrichment, standard server exports, and future sends check that sender's suppressions. The account owner can erase matching research contact data; other accounts and external copies need separate handling.
+3. Enrichment, exports, integration handoffs, and future sends check the relevant suppression ledger. The account owner can erase matching research contacts, outreach history, and stored webhook copies. Handle copies already sent to external systems there.
 
 # 7. Non-functional requirements
 

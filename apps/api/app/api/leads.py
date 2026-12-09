@@ -364,6 +364,7 @@ def _group_decision_makers_by_lead(decision_makers) -> dict:
 async def export_decision_makers(
     request_id: str,
     format: str = Query("csv", pattern="^(csv|xlsx|pdf)$"),
+    lead_id: str | None = Query(None, min_length=1),
     current_user: dict = Depends(get_current_user),
 ):
     from app.services.leads import get_decision_makers_service, get_leads_for_request
@@ -371,6 +372,10 @@ async def export_decision_makers(
     
     leads_data = await get_leads_for_request(request_id, user_id)
     leads = leads_data.get("leads", [])
+    if lead_id:
+        leads = [lead for lead in leads if str(lead.get("_id") or lead.get("id")) == lead_id]
+        if not leads:
+            raise HTTPException(404, "Company not found in this request")
     
     dm_data = await get_decision_makers_service(request_id, user_id)
     dm_map = _group_decision_makers_by_lead(dm_data.get("decision_makers"))
@@ -379,12 +384,14 @@ async def export_decision_makers(
     # same lead/contact join.
     flat_contacts = []
     joined_lead_ids = set()
+    matcher = await matcher_for(user_id)
     for lead in leads:
         company = lead.get("company_name") or lead.get("name") or lead.get("title") or ""
-        lead_id = str(lead.get("_id", ""))
-        contacts = dm_map.get(lead_id) or lead.get("decision_makers") or []
-        if contacts:
-            joined_lead_ids.add(lead_id)
+        company_lead_id = str(lead.get("_id") or lead.get("id") or "")
+        joined_lead_ids.add(company_lead_id)
+        if matcher.matches(lead.get("url")) or matcher.matches(lead.get("website")):
+            continue
+        contacts = dm_map.get(company_lead_id) or lead.get("decision_makers") or []
         for dm in contacts:
             flat_dm = dict(dm)
             flat_dm["company"] = company
@@ -392,15 +399,15 @@ async def export_decision_makers(
 
     # Keep contacts whose lead is absent from the leads payload instead of
     # dropping them from the export.
-    for lead_id, contacts in dm_map.items():
-        if lead_id in joined_lead_ids:
-            continue
-        for dm in contacts:
-            flat_dm = dict(dm)
-            flat_dm["company"] = dm.get("company_name") or ""
-            flat_contacts.append(flat_dm)
+    if not lead_id:
+        for orphan_lead_id, contacts in dm_map.items():
+            if orphan_lead_id in joined_lead_ids:
+                continue
+            for dm in contacts:
+                flat_dm = dict(dm)
+                flat_dm["company"] = dm.get("company_name") or ""
+                flat_contacts.append(flat_dm)
 
-    matcher = await matcher_for(user_id)
     flat_contacts = [c for c in flat_contacts if not contact_is_suppressed(matcher, c)]
 
     if format == "pdf":

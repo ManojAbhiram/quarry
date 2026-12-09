@@ -12,6 +12,7 @@ from typing import Protocol
 
 import httpx
 
+from app.compliance.exports import lead_is_suppressed, matcher_for
 from app.core.logger import logger
 from app.core.security_crypto import decrypt_secret, encrypt_secret
 from app.core.url_guard import UnsafeURLError, check_url
@@ -111,14 +112,24 @@ async def deliver_pending(now: datetime | None = None, limit: int = 100) -> dict
     out = {"delivered": 0, "retrying": 0, "failed": 0}
     rows = await _deliveries.find(_deliveries.model.status == "pending", _deliveries.model.next_attempt_at <= now,
                                   order_by=_deliveries.model.next_attempt_at, limit=limit)
-    for d in rows:
+    for row in rows:
+        # Erasure or a previous delivery can change a row while the batch is running.
+        d = await _deliveries.get(_id=row["_id"], status="pending")
+        if not d or d["next_attempt_at"] > now:
+            continue
         hook = await _hooks.get(_id=d["webhook_id"])
         if not hook or not hook.get("active", True):
             await _deliveries.update(d["_id"], {"status": "failed", "last_error": "webhook removed or disabled"})
             out["failed"] += 1
             continue
+        payload = d["payload"]
+        if d["event"] == "leads.export":
+            matcher = await matcher_for(hook["user_id"])
+            payload = {**payload, "leads": [
+                lead for lead in payload["leads"] if not lead_is_suppressed(matcher, lead)
+            ]}
         body = json.dumps({"id": d["event_id"], "event": d["event"], "created_at": d["created_at"].isoformat() + "Z",
-                           "data": d["payload"]}, separators=(",", ":"), default=str).encode()
+                           "data": payload}, separators=(",", ":"), default=str).encode()
         ts = int(now.timestamp())
         headers = {"Content-Type": "application/json", "User-Agent": "Quarry-Webhooks/1",
                    "X-Quarry-Event": d["event"], "X-Quarry-Delivery": d["event_id"],

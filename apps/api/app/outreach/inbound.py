@@ -83,9 +83,12 @@ async def process_message(box: dict, raw: bytes, now: datetime) -> str:
         if not out:
             return "ignored"
         enr = await _enr.get(_id=out["enrollment_id"])
-        await _msgs.insert({"enrollment_id": out["enrollment_id"], "mailbox_id": box["_id"], "direction": "bounce",
-                            "message_id": None, "hard": dsn["hard"], "step": out.get("step", 0), "created_at": now,
-                            "user_id": out.get("user_id")})
+        if not await service.record_enrollment_message({
+            "enrollment_id": out["enrollment_id"], "mailbox_id": box["_id"], "direction": "bounce",
+            "message_id": None, "hard": dsn["hard"], "step": out.get("step", 0), "created_at": now,
+            "user_id": out.get("user_id"),
+        }):
+            return "ignored"
         if dsn["hard"] and enr:
             await _enr.update(enr["_id"], {"status": "bounced", "stopped_at": now})
             await deps.add_suppression(enr["user_id"], enr["email"], "hard_bounce", "dsn")
@@ -102,9 +105,12 @@ async def process_message(box: dict, raw: bytes, now: datetime) -> str:
     if mid and await _msgs.get(message_id=mid, direction="reply"):
         return "ignored"  # already processed (re-poll)
     enr = await _enr.get(_id=out["enrollment_id"])
-    await _msgs.insert({"enrollment_id": out["enrollment_id"], "mailbox_id": box["_id"], "direction": "reply",
-                        "message_id": mid, "step": out.get("step", 0), "created_at": now, "user_id": out.get("user_id"),
-                        "snippet": _snippet(msg)})
+    if not await service.record_enrollment_message({
+        "enrollment_id": out["enrollment_id"], "mailbox_id": box["_id"], "direction": "reply",
+        "message_id": mid, "step": out.get("step", 0), "created_at": now, "user_id": out.get("user_id"),
+        "snippet": _snippet(msg),
+    }):
+        return "ignored"
     if enr and enr["status"] == service.ACTIVE:
         await _enr.update(enr["_id"], {"status": "replied", "stopped_at": now})
     if enr:

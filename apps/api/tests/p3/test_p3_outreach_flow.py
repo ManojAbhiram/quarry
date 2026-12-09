@@ -218,6 +218,21 @@ async def test_suppressed_recipient_is_skipped_at_send_time(api, signup, make_se
     assert (await TABLES["outreach_enrollments"].find())[0]["status"] == "suppressed"
 
 
+async def test_in_flight_send_does_not_restore_erased_history(api, signup, make_sequence, smtp, monkeypatch):
+    from app.compliance.person_erasure import erase_person_by_email
+
+    headers, uid = await signup()
+    await started(api, headers, make_sequence)
+
+    async def finish_after_erasure(creds, message):
+        await erase_person_by_email(uid, "lead@acme.test", add_to_suppression=False)
+
+    monkeypatch.setattr(smtp, "send", finish_after_erasure)
+    assert (await service.run_due(NOW))["sent"] == 1
+    assert await TABLES["outreach_enrollments"].find() == []
+    assert await TABLES["outreach_messages"].find() == []
+
+
 async def test_smtp_transient_failure_retries_then_permanent_marks_bounce(api, signup, make_sequence, smtp):
     h, uid = await signup()
     await started(api, h, make_sequence)

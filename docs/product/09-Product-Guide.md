@@ -463,7 +463,7 @@ Use list search, rename with **Save name**, verify lead emails, or remove unwant
 
 > **Export scope:** Table filters, saved/valid views, and selected rows do not limit request exports. A list export also includes the whole list. Inspect the download; do not assume that only visible rows were exported.
 
-Formats do not carry identical fields. The decision-maker PDF does not include email addresses. **This company (CSV)** is a browser-generated shortcut and does not apply the same suppression checks as standard server company/contact/list exports. Public API data, integration exports, and CRM pushes also need a separate do-not-contact review.
+The decision-maker PDF omits email addresses. **This company (CSV)** downloads the selected company's contacts using the same server-side suppression checks as **Export all**. Public API reads, lead webhook exports, and HubSpot pushes also apply suppression.
 
 ## 13. Connect Your Sending Mailbox
 
@@ -749,7 +749,7 @@ The request wizard shows an estimate before launching a run. Actual charges and 
 4. Select **Add** and check relevant active enrollments.
 5. Coordinate with teammates when the same person appears in their independent records.
 
-Suppression is individual to the relevant user/sender, not automatically organization-wide. Standard company/contact/list exports apply suppression checks, but local company CSV, public API, integration exports, and CRM handoffs need separate review.
+Suppression applies to the relevant account or sender in research, exports, lead webhooks, and outreach. A HubSpot push checks both the lead owner's suppression list and the list of the user starting the push.
 
 ### Give a Recipient an Opt-Out Path
 
@@ -774,7 +774,7 @@ Erasure is scoped to the relevant account. It does not automatically recall down
 
 Use **Reject lead** in a drawer or **Restore lead** if a rejection was mistaken. Rejected leads are eligible for deletion after 30 days; restore them before retention cleanup if needed. Retention can also remove expired and old unenriched/unlisted leads. **Delete expired leads now** performs a real deletion; review the scope with your administrator first. A Saved company mark is not the same as named-list membership.
 
-Before account closure, pause outreach, revoke integrations/keys as appropriate, and ask the administrator to review remaining scheduled activity and connected records. **Delete account** is destructive, but some automation/integration resources can require separate cleanup. Keep required opt-out instructions and handle external copies under your organization's policy.
+**Delete account** permanently removes the account's research, automation, jobs, and integration credentials in Quarry. If you are the sole owner of a workspace with other members, give another member the **Owner** role first. Handle previously downloaded exports, mailbox records, and external CRM copies under your organization's policy.
 
 ## 22. Put the Workflow into Practice
 

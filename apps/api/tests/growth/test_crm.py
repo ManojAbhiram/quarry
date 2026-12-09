@@ -263,6 +263,33 @@ async def test_failed_lead_is_recorded_and_retried_later(api, signup, monkeypatc
     assert max(r["attempts"] for r in rows.values()) == 2
 
 
+async def test_crm_applies_suppression_when_queued_push_runs(api, signup, monkeypatch):
+    from app import jobs
+    from app.crm import jobs as crm_jobs
+    from app.suppression import add_suppression
+
+    headers, uid, list_id, ids = await _setup(api, signup, "crm-suppress@x.com")
+    conn = await service.save_connection(
+        f"user:{uid}", "hubspot", access_token="t", refresh_token=None, auth_type="private_app", info={},
+    )
+    await TABLES["decision_makers"].insert({"lead_id": ids[1], "email": "private@a.com"})
+    fake = FakeCrm()
+    monkeypatch.setitem(service.CONNECTOR_FACTORIES, "hubspot", lambda _: fake)
+    crm_jobs.register_handlers()
+    queued = await api.post("/api/integrations/hubspot/push", headers=headers, json={"list_id": list_id})
+    assert queued.status_code == 202
+    await add_suppression(uid, "x@a.com")
+    await add_suppression(uid, "b.com")
+    await add_suppression(uid, "private@a.com")
+    await jobs.run_pending_once()
+
+    assert set(fake.companies) == {"a.com"}
+    assert set(fake.contacts) == {"y@a.com"}
+    for lead_id in (ids[0], ids[2]):
+        row = (await service.sync_rows(conn["_id"], [lead_id]))[lead_id]
+        assert row["status"] == "skipped"
+
+
 async def test_cannot_push_someone_elses_list_or_use_their_connection(api, signup, monkeypatch):
     h1, uid1, lst1, _ = await _setup(api, signup, "crm5@x.com")
     h2, uid2 = await signup("crm6@x.com")

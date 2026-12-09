@@ -8,6 +8,7 @@ from email.utils import formataddr, formatdate, make_msgid
 
 from app.core.logger import logger
 from app.core.security_crypto import decrypt_secret, encrypt_secret
+from app.db import engine as _engine
 from app.db.models import TABLES
 from app.outreach import deps, logic
 from app.outreach.ports import MailboxCreds, SendError, ports
@@ -26,6 +27,15 @@ TERMINAL = {"replied", "bounced", "unsubscribed", "completed", "suppressed", "fa
 
 class OutreachError(ValueError):
     pass
+
+
+async def record_enrollment_message(message: dict) -> bool:
+    """Write history only while its enrollment still exists."""
+    async with _engine.session() as session, session.begin():
+        if not await _enr.get(_id=message["enrollment_id"], session=session):
+            return False
+        await _msgs.insert(message, session=session)
+        return True
 
 
 # ------------------------------------------------------------------ mailboxes
@@ -296,7 +306,10 @@ async def run_due(now: datetime | None = None, limit: int = 200) -> dict:
     seqs: dict[str, dict | None] = {}
     boxes: dict[str, dict | None] = {}
     sent_today: dict[str, int] = {}
-    for enr in due:
+    for row in due:
+        enr = await _enr.get(_id=row["_id"], status=ACTIVE)
+        if not enr or enr["next_send_at"] is None or enr["next_send_at"] > now:
+            continue
         sid = enr["sequence_id"]
         if sid not in seqs:
             seqs[sid] = await _seqs.get(_id=sid)
@@ -334,6 +347,8 @@ async def run_due(now: datetime | None = None, limit: int = 200) -> dict:
         if await check_auto_pause(bid):
             boxes[bid] = await _boxes.get(_id=bid)
             continue
+        if not await _enr.get(_id=enr["_id"], status=ACTIVE):
+            continue
         result = await _send_step(box, seq, enr, now)
         stats[result] += 1
         if result == "sent":
@@ -352,10 +367,10 @@ async def _send_step(box: dict, seq: dict, enr: dict, now: datetime) -> str:
         attempts = int(enr.get("attempts") or 0) + 1
         if exc.permanent or attempts >= MAX_ATTEMPTS:
             await _enr.update(enr["_id"], {"status": "failed", "attempts": attempts, "last_error": str(exc)[:300]})
-            if exc.permanent:
-                await _msgs.insert({"enrollment_id": enr["_id"], "mailbox_id": box["_id"], "direction": "bounce",
-                                    "message_id": None, "hard": True, "step": idx, "reason": "smtp_rejected",
-                                    "created_at": now, "user_id": enr["user_id"]})
+            if exc.permanent and await record_enrollment_message({
+                "enrollment_id": enr["_id"], "mailbox_id": box["_id"], "direction": "bounce", "message_id": None,
+                "hard": True, "step": idx, "reason": "smtp_rejected", "created_at": now, "user_id": enr["user_id"],
+            }):
                 await deps.add_suppression(enr["user_id"], enr["email"], "hard_bounce", "smtp_reject")
                 await check_auto_pause(box["_id"])
             return "failed"
@@ -363,8 +378,12 @@ async def _send_step(box: dict, seq: dict, enr: dict, now: datetime) -> str:
                                        "next_send_at": now + timedelta(minutes=15 * attempts)})
         return "failed"
     mid = msg["Message-ID"]
-    await _msgs.insert({"enrollment_id": enr["_id"], "mailbox_id": box["_id"], "message_id": mid, "direction": "out",
-                        "step": idx, "subject": msg["Subject"], "created_at": now, "user_id": enr["user_id"]})
+    recorded = await record_enrollment_message({
+        "enrollment_id": enr["_id"], "mailbox_id": box["_id"], "message_id": mid, "direction": "out",
+        "step": idx, "subject": msg["Subject"], "created_at": now, "user_id": enr["user_id"],
+    })
+    if not recorded:
+        return "sent"
     nxt = idx + 1
     fields: dict = {"step_index": nxt, "last_message_id": mid, "attempts": 0, "last_sent_at": now}
     if nxt >= len(seq["steps"]):

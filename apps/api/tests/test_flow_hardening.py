@@ -241,3 +241,37 @@ async def test_api_deletes_cascade(api):
     await TABLES["leads"].insert({"request_id": rid2, "user_id": uid, "url": "https://y.com", "title": "Y"})
     assert (await api.delete("/api/users/me", headers=h)).status_code == 204
     assert await TABLES["leads"].find() == [] and await TABLES["users"].get(_id=uid) is None
+
+
+async def test_account_erasure_removes_automation_and_preserves_shared_workspace(api):
+    from app.teams import store
+
+    headers, uid = await _signup(api, "owner@erase.example.com")
+    _, other_uid = await _signup(api, "other@erase.example.com")
+    org = await store.create_org({"_id": uid}, "Shared")
+    await TABLES["org_members"].insert({"org_id": org["_id"], "user_id": other_uid, "role": "member"})
+    personal = await TABLES["crm_connections"].insert({"scope_id": f"user:{uid}", "provider": "hubspot"})
+    shared = await TABLES["crm_connections"].insert({"scope_id": org["_id"], "provider": "hubspot"})
+    enrollment = await TABLES["outreach_enrollments"].insert({"user_id": uid, "email": "a@b.test"})
+    hook = await TABLES["webhooks"].insert({"user_id": uid})
+    fixtures = {
+        "outreach_enrollments": enrollment,
+        "outreach_messages": await TABLES["outreach_messages"].insert({"enrollment_id": enrollment}),
+        "webhooks": hook,
+        "webhook_deliveries": await TABLES["webhook_deliveries"].insert({"webhook_id": hook}),
+        "crm_connections": personal,
+        "crm_sync": await TABLES["crm_sync"].insert({"connection_id": personal, "lead_id": "old"}),
+        "api_keys": await TABLES["api_keys"].insert({"user_id": uid}),
+        "saved_searches": await TABLES["saved_searches"].insert({"user_id": uid}),
+        "watch_snapshots": await TABLES["watch_snapshots"].insert({"snapshot_key": f"{uid}|tech|b.test"}),
+        "jobs": await TABLES["jobs"].insert({"owner_id": uid, "kind": "crm.push"}),
+    }
+    assert (await api.delete("/api/users/me", headers=headers)).status_code == 409
+    assert await TABLES["users"].get(_id=uid) is not None
+    await store.change_role(org["_id"], other_uid, "owner", "owner")
+    assert (await api.delete("/api/users/me", headers=headers)).status_code == 204
+    for name, identifier in fixtures.items():
+        assert await TABLES[name].get(_id=identifier) is None, name
+    assert await store.get_membership(org["_id"], uid) is None
+    assert (await store.get_membership(org["_id"], other_uid))["role"] == "owner"
+    assert await TABLES["crm_connections"].get(_id=shared) is not None

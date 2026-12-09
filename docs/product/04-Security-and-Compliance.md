@@ -153,8 +153,8 @@ For hosted use, inject the signing secret and versioned Fernet keys from a secre
 |---|---|
 | **Transparency / source notice** | Per-field provenance (source URL and collection date) in the UI; exports carry a source-notice line and opt-out instruction; a public `/privacy` page |
 | **Objection / opt-out** | Public opt-out page and signed links; one-click unsubscribe headers; opt-outs write to the relevant sender's suppression ledger |
-| **Suppression is enforced** | Owner-scoped checks apply before supported enrichment, standard server company/contact/list exports, and send. Local company CSV, public API, integration exports, and CRM pushes require separate review |
-| **Erasure** | `/compliance/erase` removes matching decision makers and clears matching lead contact fields for the caller. Account deletion removes research data, lists, and sessions; automation resources and external copies require separate cleanup |
+| **Suppression is enforced** | Owner-scoped checks apply to enrichment, server exports, public API reads, lead webhooks, and outreach. Queued lead webhooks and HubSpot pushes check suppression when run. A shared CRM push checks the lead owner and the user requesting the push |
+| **Erasure** | `/compliance/erase` removes matching research contacts, outreach enrollments and messages, and stored webhook copies for the caller. Account deletion also removes owned automation and integration records. Handle copies already delivered to other systems and pre-erasure backups under the operations runbook |
 | **Storage limitation** | Rejecting a lead starts a 30-day clock; `compliance.retention` purges rejected leads and un-promoted search results (and the people in them) after 30 days, runnable on a schedule or on demand with `--dry-run` |
 | **Regional handling** | Region flag per lead (EU, UK, CA, IN) with a note, inferred from country, location text or domain suffix |
 | **Accountability** | Append-only audit log, visible in the Compliance page |

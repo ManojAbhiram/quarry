@@ -100,8 +100,8 @@ WAL mode, `foreign_keys=ON`, one process-wide write lock.
 
 * Deleting a **request** deletes its leads, decision makers and enrichments. Shared `companies` rows (facts about
   organizations) are kept.
-* Deleting an **account** deletes the user record, requests, research leads, lists, and sessions. Mailboxes, sequences, jobs, integration resources, and external copies require a separate cleanup review.
-* **Erasure** by person deletes matching decision makers and clears matching lead contact fields for the requesting owner. It records an audit entry; outreach history, other accounts, exports, and CRM copies need separate handling.
+* Deleting an **account** removes the user, research, lists, sessions, owned automation, integration credentials, and queued jobs in one transaction. Shared workspaces with other members retain their shared resources. A sole owner must promote another member first.
+* **Erasure** by email removes matching research contacts, outreach enrollments and messages, and stored webhook copies for the requesting owner. It records a masked audit entry and can add suppression in the same transaction. Handle downloaded files, inboxes, backups, and external CRM records under the operations runbook.
 * **Retention** purges rejected leads and un-promoted search results older than 30 days.
 
 # 3. Backend module map
@@ -182,7 +182,7 @@ provider-signed webhook. **Role** is the minimum workspace role when an organiza
 | POST | `/auth/forgot-password`, `/auth/reset-password` | P | Email-link reset |
 | GET | `/auth/csrf` | S | Return the CSRF value for cross-site deployments |
 | GET | `/auth/google`, `/auth/google/url`, `/auth/google/callback` | P | Server-side Google sign-in |
-| GET / PUT / DELETE | `/users/me` | S | Profile; delete account and personal data |
+| GET / PUT / DELETE | `/users/me` | S | Profile and account deletion. Deletion returns 409 when a shared workspace needs another owner |
 | GET / PUT / DELETE | `/users/me/serper-key` | S | Own Serper key (encrypted, masked on read; save checks format only and makes no search call) |
 | GET / PUT / DELETE | `/users/me/ai-connection` | S | Read masked connection, save key or model choices with revision checks, disconnect |
 | POST | `/users/me/ai-connection/refresh` | S | Explicit model discovery; anonymous OpenRouter catalogue enabled, other providers deferred |
@@ -294,7 +294,7 @@ Webhook events: `outreach.reply`, `outreach.bounce`, `outreach.unsubscribe`, `si
 |---|---|---|
 | GET / POST / DELETE | `/compliance/suppressions` | View, add, remove suppression entries |
 | POST | `/compliance/opt-out-link` | Generate a signed opt-out link |
-| POST | `/compliance/erase` | Erase matching research contact fields for the requesting account |
+| POST | `/compliance/erase` | Erase matching research, outreach, and stored webhook copies for the requesting account |
 | GET | `/compliance/audit-log` | Compliance audit trail |
 | POST | `/compliance/leads/{id}/reject`, `/restore` | Reject (30-day deletion clock) or restore |
 | POST | `/compliance/retention/run` | Run the retention purge now |

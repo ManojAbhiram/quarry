@@ -143,10 +143,15 @@ async def cancel_job(job_id: str, owner_id: str | None = None) -> dict | None:
         if row.kind in PIPELINE_JOB_KINDS and request_id:
             await mark_pending_failed(session, request_id, "This run was cancelled.")
         cancelled = _jobs._to_doc(row)
+    cancel_active_task(job_id)
+    return cancelled
+
+
+def cancel_active_task(job_id: str) -> None:
+    """Interrupt the local worker after the durable job is cancelled or removed."""
     task = _running_tasks.get(job_id)
     if task is not None:
         task.cancel()
-    return cancelled
 
 
 async def recover_running_jobs() -> int:
