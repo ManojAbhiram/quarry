@@ -1,7 +1,9 @@
 # TODOS
 
 ## Infrastructure
-_None open._
+
+* Configure the hosted environment's TLS and HSTS, managed secrets, backup and retention schedules, and operator alerts.
+* Test restore on the target host and confirm CI secret scanning runs on the next pull request.
 
 ## Completed
 ### Close the DNS-rebinding gap in the private-address guard (pre-hosting blocker)
@@ -58,7 +60,7 @@ _None open._
 **Priority:** P2
 **Depends on:** None. Must land before Quarry runs on any server.
 
-**Completed:** 2026-11-08 on branch `fix/scraper-ssrf-guard`. New `app/core/url_guard.py` (`check_url`, `httpx_request_guard`, `safe_get`, `playwright_route_guard`) wired into all four fetch paths in `scraper.py`; 30 tests in `tests/test_url_guard.py`. The response-size cap was not added (not covered by a failing test); the guard covers address and redirect hops only.
+**Completed:** The address and redirect guard landed on 2026-11-08. The scraper now also streams HTTP responses with a per-response limit of 2 MiB by default. The optional Playwright fallback checks rendered HTML size before parsing. Browser network isolation remains on the roadmap.
 
 ## Deferred from /qa on 2026-11-09 (develop, after merging roadmap phases 1-4)
 
@@ -100,8 +102,6 @@ Not tested in a browser or against live services: the full pipeline run (needs a
 
 **Severity:** Low. **Priority:** P3. **Found by:** /qa, `.gstack/qa-reports/run-20261109T134911Z/`.
 
-### Single-member org cannot show a teammate's shared item
+### Verify shared requests and lists with a teammate (DONE)
 
-**What:** The "Shared with <org>" section on Lead lists and Requests only shows items shared by teammates, so it could not be checked with one member. Re-check with two accounts in one org.
-
-**Priority:** P3
+The Chromium smoke test creates two accounts, accepts an organization invite in the second account, and opens the shared request and list at phone width. The test uses the real API and a temporary SQLite database.

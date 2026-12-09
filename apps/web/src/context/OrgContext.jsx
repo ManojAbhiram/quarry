@@ -84,11 +84,11 @@ export function OrgProvider({ children }) {
   }, [user, refresh, persist])
 
   const switchOrg = useCallback(
-    (id) => {
+    (id, { reload = true } = {}) => {
       persist(id || '')
       setActiveId(id || '')
       // Every page reads data for the active workspace, so reload to start from a clean slate.
-      window.location.reload()
+      if (reload) window.location.reload()
     },
     [persist],
   )

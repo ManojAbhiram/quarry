@@ -30,6 +30,9 @@ class Settings:
 
     # Auth — SECRET_KEY must be explicitly set (no insecure fallback)
     SECRET_KEY: str = _require("SECRET_KEY")
+    DATA_ENCRYPTION_KEYS: str = os.getenv("DATA_ENCRYPTION_KEYS", "")
+    DATA_ENCRYPTION_ACTIVE_KEY: str = os.getenv("DATA_ENCRYPTION_ACTIVE_KEY", "")
+    DATA_ENCRYPTION_LEGACY_KEY: str = os.getenv("DATA_ENCRYPTION_LEGACY_KEY", "")
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
     REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
@@ -89,8 +92,10 @@ class Settings:
 
     # Scraping
     SCRAPE_TIMEOUT: int = int(os.getenv("SCRAPE_TIMEOUT", "15"))
+    MAX_SCRAPE_RESPONSE_BYTES: int = max(1, int(os.getenv("MAX_SCRAPE_RESPONSE_BYTES", "2097152")))
     MAX_SCRAPE_TEXT_CHARS: int = 12000
     MAX_LEADS_TO_PROCESS: int = int(os.getenv("MAX_LEADS_TO_PROCESS", "40"))
+    MAX_ACTIVE_RUNS_PER_USER: int = max(1, int(os.getenv("MAX_ACTIVE_RUNS_PER_USER", "3")))
 
     # Company enrichment (LinkedIn firmographics + market/funding signals)
     # LinkedIn firmographics cost ~1 Serper query per lead; signals cost ~4 per lead.

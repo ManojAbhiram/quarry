@@ -6,8 +6,8 @@
 |---|---|
 | **Product** | Quarry, AI-assisted B2B lead generation |
 | **Document** | Product Requirements Document (PRD) |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-09 |
 | **Status** | Core capabilities implemented; provider setup limitations and launch requirements remain |
 | **Owner** | Manoj Abhiram |
 
@@ -118,7 +118,7 @@ Priority key: **P0** launch-critical, **P1** important, **P2** later. Status: **
 |---|---|---|---|
 | FR‑A1 | Email and password registration and login | P0 | Built |
 | FR‑A2 | Google sign-in via a server-side redirect flow | P1 | Built |
-| FR‑A3 | Password reset by email link | P0 | Built |
+| FR‑A3 | Single-use password reset by email link, with existing session revocation | P0 | Built |
 | FR‑A4 | HttpOnly cookie sessions with rotating refresh tokens and CSRF protection on writes | P0 | Built |
 | FR‑A5 | Bearer-token access for API clients | P1 | Built |
 | FR‑A6 | Rate limiting on login, register and reset; uniform error messages | P0 | Built |
@@ -270,10 +270,10 @@ presented as an access token is rejected. Logout deletes the server-side session
 | **Performance** | A run returns a request id immediately; long work is off the request path | Built. Run duration is **not yet measured**; the "about 6 minutes" figure in early mockups is an estimate |
 | **Scalability** | Single instance on SQLite | Fine for a pilot; Postgres is the scale-out path |
 | **Privacy** | Third-party personal data deletable by request, lead, account | Built |
-| **Accessibility** | Keyboard focus trap and Escape in dialogs, labelled controls, status never conveyed by colour alone | Built; formal contrast audit pending |
+| **Accessibility** | Keyboard focus trap and Escape in dialogs, labelled controls, status never conveyed by colour alone | Built. Core accent and badge contrast is covered for seven palettes in both themes. Formal screen-reader review is pending |
 | **Browser support** | Current evergreen browsers; responsive to phone width | Built |
-| **Observability** | Structured logs; failure reasons surfaced to the user; audit log | Built; no metrics or tracing backend yet |
-| **Maintainability** | CI runs ruff, pytest, eslint, vitest and a production build | Built |
+| **Observability** | Structured logs, visible failure reasons, audit log, readiness endpoint, queue and estimated spend reporting | Built. Hosted monitoring and paging need configuration |
+| **Maintainability** | CI runs ruff, pytest, eslint, Vitest, a production build, Chromium smoke tests and security scans | Configured |
 
 # 8. Success metrics
 
@@ -325,8 +325,6 @@ The foundation, data trust, outreach, and growth modules are implemented with th
 | Legal review: data-broker status, legitimate-interest assessment, DPA, subprocessors | Compliance | P0 |
 | Exercise real services end to end (personal Serper and AI connections, email verification, SMTP and IMAP, HubSpot) | Verification | P0 |
 | Review protected metadata billing evidence before enabling model setup for additional AI providers | Integration policy | P1 |
-| Re-check shared work with two accounts in one organization | QA | P3 |
-| Response-size cap in the scraper | Hardening | P3 |
 | Customer interviews and a concierge pilot to validate persona, niche and price | Discovery | P0 |
 | Postgres and multi-worker queue | Scale | P2 |
 | Salesforce, Pipedrive, Zapier and Make connectors; browser extension | Growth | P2 |

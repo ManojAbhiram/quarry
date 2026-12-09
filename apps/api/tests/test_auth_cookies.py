@@ -1,4 +1,6 @@
 """HttpOnly cookie sessions, CSRF double-submit, Bearer fallback, and the removed X-User-Id bypass."""
+import asyncio
+
 import httpx
 import pytest
 
@@ -111,6 +113,52 @@ async def test_refresh_with_body_token_still_works_for_api_clients(api):
 
 async def test_refresh_without_any_token_is_401(api):
     assert (await api.post("/api/auth/refresh")).status_code == 401
+
+
+async def test_password_reset_links_are_single_use_and_revoke_existing_credentials(api, monkeypatch):
+    from app.api import auth
+    from app.db.user_sessions import get_session_by_token_hash
+    from app.services.auth import hash_token
+
+    issued = []
+
+    async def capture_email(email, token):
+        issued.append(token)
+
+    monkeypatch.setattr(auth, "send_password_reset_email", capture_email)
+    signed_up = (await api.post("/api/auth/register", json=BODY)).json()
+    password = {"email": BODY["email"], "password": BODY["password"]}
+    second_login = (await api.post("/api/auth/login", json=password)).json()
+    for _ in range(2):
+        assert (await api.post("/api/auth/forgot-password", json={"email": BODY["email"]})).status_code == 200
+
+    reset = {"token": issued[0], "new_password": "N3w-password!"}
+    results = await asyncio.gather(*(api.post("/api/auth/reset-password", json=reset) for _ in range(2)))
+    assert sorted(r.status_code for r in results) == [200, 400]
+    assert (await api.post("/api/auth/reset-password", json={**reset, "token": issued[1]})).status_code == 400
+    assert (await api.get("/api/users/me")).status_code == 401
+
+    stream = "/api/leads/status/missing/stream"
+    for tokens in (signed_up, second_login):
+        bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+        assert (await api.get("/api/users/me", headers=bearer)).status_code == 401
+        assert (await api.get(stream, headers=bearer)).status_code == 401
+        assert (await api.post("/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]})).status_code == 401
+        assert await get_session_by_token_hash(hash_token(tokens["refresh_token"])) is None
+
+    assert (await api.post("/api/auth/login", json=password)).status_code == 401
+    password["password"] = reset["new_password"]
+    assert (await api.post("/api/auth/login", json=password)).status_code == 200
+    assert (await api.get(stream)).status_code == 200
+
+
+async def test_sse_accepts_access_credentials_and_rejects_refresh_and_query_tokens(api):
+    signed_up = (await api.post("/api/auth/register", json=BODY)).json()
+    api.cookies.clear()
+    stream = "/api/leads/status/missing/stream"
+    assert (await api.get(stream, params={"token": signed_up["access_token"]})).status_code == 401
+    for key, status in (("refresh_token", 401), ("access_token", 200)):
+        assert (await api.get(stream, headers={"Authorization": f"Bearer {signed_up[key]}"})).status_code == status
 
 
 async def test_logout_clears_cookies_and_kills_the_session(api):

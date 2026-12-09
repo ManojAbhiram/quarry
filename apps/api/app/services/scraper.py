@@ -13,7 +13,9 @@ from bs4 import BeautifulSoup
 
 from app.core.config import settings
 from app.core.logger import logger
-from app.core.url_guard import GuardedAsyncClient, UnsafeURLError, playwright_route_guard, safe_get
+from app.core.url_guard import (
+    GuardedAsyncClient, UnsafeResponseError, UnsafeURLError, check_response_size, playwright_route_guard, safe_get,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -538,7 +540,7 @@ async def _fetch_with_playwright(url: str) -> str:
             await page.goto(url, timeout=25000, wait_until="networkidle")
             html = await page.content()
             await browser.close()
-            return html
+            return html if len(html.encode("utf-8")) <= settings.MAX_SCRAPE_RESPONSE_BYTES else ""
     except Exception as exc:
         logger.warning("Playwright fallback failed for %s: %s", url, exc)
         return ""
@@ -547,6 +549,31 @@ async def _fetch_with_playwright(url: str) -> str:
 # ---------------------------------------------------------------------------
 # Async scraper — main pipeline entry point
 # ---------------------------------------------------------------------------
+
+async def _fetch_html(client: httpx.AsyncClient, url: str, timeout: int) -> str:
+    max_bytes = settings.MAX_SCRAPE_RESPONSE_BYTES
+    request = client.build_request("GET", url, timeout=timeout, headers={"Accept-Encoding": "identity"})
+    for _ in range(client.max_redirects + 1):
+        response = await client.send(request, stream=True, follow_redirects=False)
+        try:
+            if response.next_request is not None:
+                request = response.next_request
+                continue
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "")
+            if content_type and not any(t in content_type for t in ("text/html", "text/plain", "application/xhtml")):
+                return ""
+            check_response_size(response.headers, max_bytes)
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > max_bytes:
+                    raise UnsafeResponseError(f"response exceeds {max_bytes} bytes")
+                body.extend(chunk)
+            return body.decode(response.charset_encoding or "utf-8", errors="replace")
+        finally:
+            await response.aclose()
+    raise UnsafeResponseError("too many redirects")
+
 
 async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -> tuple[str, dict]:
     """
@@ -566,26 +593,15 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
         for attempt in range(retries + 1):
             try:
                 await _wait_for_domain(fetch_url)
-                resp = await client.get(fetch_url, timeout=timeout)
-                resp.raise_for_status()
-                # Skip non-HTML responses (PDFs, images, binary files, etc.)
-                content_type = resp.headers.get("content-type", "")
-                if content_type and not any(t in content_type for t in ("text/html", "text/plain", "application/xhtml")):
-                    logger.debug("Skipping non-HTML response for %s: %s", fetch_url, content_type)
-                    return ""
-                # Decode bytes explicitly — avoids binary bleed-through when
-                # the server sends gzip/binary data without proper headers.
-                raw = resp.content
-                encoding = resp.charset_encoding or "utf-8"
-                return raw.decode(encoding, errors="replace")
+                return await _fetch_html(client, fetch_url, timeout)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code in (403, 404, 410, 429, 500, 502, 503, 504):
                     return ""
                 if attempt < retries:
                     await asyncio.sleep(2 ** attempt)
-            except UnsafeURLError as exc:
-                logger.warning("Blocked unsafe URL %s: %s", fetch_url, exc)
-                return ""  # never retry a blocked address
+            except (UnsafeURLError, UnsafeResponseError) as exc:
+                logger.warning("Skipped scrape of %s: %s", fetch_url, exc)
+                return ""
             except httpx.TimeoutException:
                 logger.debug("Timeout on %s (attempt %d/%d)", fetch_url, attempt + 1, retries + 1)
                 if attempt < retries:
@@ -600,7 +616,6 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
     async with GuardedAsyncClient(
         headers=HEADERS,
         timeout=settings.SCRAPE_TIMEOUT + 10,  # extra buffer
-        follow_redirects=True,
     ) as client:
 
         # ── Homepage ──────────────────────────────────────────────────────────
@@ -674,7 +689,7 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
 def scrape_url(url: str) -> str:
     """Fetch a single URL and return cleaned text. Sync."""
     try:
-        resp = safe_get(url, headers=HEADERS, timeout=settings.SCRAPE_TIMEOUT)
+        resp = safe_get(url, headers=HEADERS, timeout=settings.SCRAPE_TIMEOUT, max_bytes=settings.MAX_SCRAPE_RESPONSE_BYTES)
         resp.raise_for_status()
         text, _ = _clean_html(resp.text)
         return text
@@ -686,7 +701,9 @@ def scrape_url(url: str) -> str:
 def scrape_directory_links(directory_url: str) -> list[str]:
     """Scrape a directory page and return external standalone links."""
     try:
-        resp = safe_get(directory_url, headers=HEADERS, timeout=settings.SCRAPE_TIMEOUT)
+        resp = safe_get(
+            directory_url, headers=HEADERS, timeout=settings.SCRAPE_TIMEOUT, max_bytes=settings.MAX_SCRAPE_RESPONSE_BYTES,
+        )
         resp.raise_for_status()
         # Decode safely — same defence as async scraper
         raw = resp.content

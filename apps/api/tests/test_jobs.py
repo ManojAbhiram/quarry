@@ -13,7 +13,6 @@ from app.db.models import TABLES
 def _clean_handlers():
     saved = dict(jobs._handlers)
     jobs._handlers.clear()
-    jobs._cancel_requested.clear()
     yield
     jobs._handlers.clear()
     jobs._handlers.update(saved)
@@ -133,7 +132,8 @@ async def test_cancel_running_job(db):
     job_id = await jobs.enqueue("t.long", {}, owner_id="u1")
     runner = asyncio.create_task(jobs.run_pending_once())
     await asyncio.wait_for(started.wait(), 5)
-    await jobs.cancel_job(job_id, owner_id="u1")
+    cancelled = await jobs.cancel_job(job_id, owner_id="u1")
+    assert cancelled["status"] == jobs.CANCELLED
     await asyncio.wait_for(runner, 5)
     assert (await jobs.get_job(job_id))["status"] == jobs.CANCELLED
 

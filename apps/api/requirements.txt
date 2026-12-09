@@ -7,7 +7,8 @@ pydantic[email]
 sqlalchemy[asyncio]
 aiosqlite
 playwright
-python-jose[cryptography]
+PyJWT>=2.15.1,<3
+cryptography>=46.0.7
 bcrypt>=4.2.1
 python-dotenv
 pypdf

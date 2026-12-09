@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError
 
 from app import suppression
 from app.core.config import settings
@@ -27,8 +28,8 @@ def make_token(owner_id: str, email: str) -> str:
 def read_token(token: str) -> tuple[str, str] | None:
     """(owner_id, email) for a valid opt-out token, else None. Login tokens do not validate here (no purpose claim)."""
     try:
-        claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-    except JWTError:
+        claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM], options={"require": ["exp"]})
+    except InvalidTokenError:
         return None
     if claims.get("purpose") != _PURPOSE or not claims.get("owner") or not claims.get("email"):
         return None

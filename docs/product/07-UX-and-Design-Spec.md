@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | Information architecture, screens, interaction rules, visual system and accessibility |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-09 |
 
 ---
 
@@ -151,7 +151,7 @@ Every data view defines these states:
 | Labels and roles (tabs with `role="tablist"`, `aria-selected`, `aria-controls`) | Built |
 | Status never by colour alone (text plus symbol) | Built |
 | Reduced-motion respected | Built |
-| Colour contrast across seven palettes and both themes | **Pending audit**; accent and status-chip contrast is unchecked |
+| Colour contrast across seven palettes and both themes | Automated 4.5:1 checks cover buttons, logos, selected accent text and shared and semantic status badges |
 | Screen-reader pass | Pending |
 
 # 8. Responsive behavior
@@ -164,7 +164,5 @@ Every data view defines these states:
 
 | Item | Priority |
 |---|---|
-| Contrast audit of accents and status chips for all palettes | P2 |
 | Formal screen-reader review of results table and drawer | P2 |
-| Re-check "Shared with" sections with two real members | P3 |
 | Decide whether a calmer data-dense "sheet" mode is wanted for power users | P3 |

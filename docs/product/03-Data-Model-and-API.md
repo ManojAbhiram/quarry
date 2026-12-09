@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | Low-level design: database tables, module map, endpoint catalogue, conventions |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-09 |
 | **Source of truth** | The current code. When this document and the code disagree, the code wins; the interactive reference is the Swagger UI at `/docs` on a running API |
 
 ---
@@ -210,7 +210,7 @@ provider-signed webhook. **Role** is the minimum workspace role when an organiza
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/leads?request_id=` | Leads for a request |
-| GET | `/leads/status/{request_id}` and `/stream` | Status by polling or server-sent events (header, `?token=` or cookie) |
+| GET | `/leads/status/{request_id}` and `/stream` | Status by polling or server-sent events. Use an access cookie or an Authorization Bearer header |
 | GET | `/leads/decision-makers` | People at the leads |
 | POST | `/leads/{id}/retry-enrichment` | Queue a retry job |
 | POST / GET | `/leads/intent/analyze`, `/leads/intent/{request_id}/{lead_index}` | Run and read per-lead intent analysis |
@@ -301,17 +301,21 @@ Webhook events: `outreach.reply`, `outreach.bounce`, `outreach.unsubscribe`, `si
 | GET / POST | `/public/opt-out` | Public opt-out page backend (P, rate limited) |
 | GET | `/jobs`, `/jobs/{id}`; POST `/jobs/{id}/cancel` | Caller's jobs (payloads never returned) |
 | GET | `/health` | Liveness for containers |
+| GET | `/ready` | Database readiness. Returns 503 if the schema cannot be read |
 
 # 6. Configuration reference
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `SECRET_KEY` | yes | none | JWT signing; also the root of the credential-encryption key |
+| `SECRET_KEY` | yes | none | JWT signing and the local fallback for legacy encryption |
+| `DATA_ENCRYPTION_KEYS`, `DATA_ENCRYPTION_ACTIVE_KEY` | hosted | none | JSON object of version IDs to Fernet keys and the active write version |
+| `DATA_ENCRYPTION_LEGACY_KEY` | during migration of old credentials | derived from `SECRET_KEY` | Legacy unversioned ciphertext reader |
 | `DATABASE_URL` | no | `sqlite+aiosqlite:///./quarry.db` | Database |
 | `LLM_CONCURRENCY`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT` | no | 12, 800, 30 | Runtime AI tuning; credentials and primary/fast models belong to each user in Account settings |
 | `ALLOWED_ORIGINS`, `FRONTEND_URL`, `PUBLIC_API_URL` | no | localhost | CORS and absolute links |
 | `COOKIE_SECURE`, `COOKIE_SAMESITE`, `COOKIE_DOMAIN` | no | secure when https; `lax` | Session cookie attributes |
 | `JOB_WORKER_CONCURRENCY`, `JOB_POLL_INTERVAL_SECONDS`, `JOB_MAX_ATTEMPTS`, `JOB_BACKOFF_*` | no | 4, 1.0, 3 | Worker tuning |
+| `MAX_ACTIVE_RUNS_PER_USER`, `MAX_SCRAPE_RESPONSE_BYTES` | no | 3, 2097152 | Per-account run admission and maximum scraper HTTP response size |
 | `ICP_FILTER_ENABLED`, `ICP_SCORE_THRESHOLD` | no | false, 60 | Optional score filter |
 | `SERPER_USD_PER_CALL`, `LLM_USD_PER_CALL` | no | 0.001, 0.002 | Cost estimate unit prices |
 | `P3_SCHEDULER`, `P3_SCHEDULER_INTERVAL` | no | true, 60 | Periodic job scheduler |

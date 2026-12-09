@@ -95,10 +95,11 @@ async def google_callback(code: str | None = None, error: str | None = None):
             status_code=status.HTTP_302_FOUND,
         )
 
-    user_id, _ = await find_or_create_google_user(google_id, email, name)
+    user_id, user = await find_or_create_google_user(google_id, email, name)
 
-    our_access_token = create_access_token(user_id)
-    our_refresh_token = create_refresh_token(user_id)
+    version = user.get("auth_version", 0)
+    our_access_token = create_access_token(user_id, version)
+    our_refresh_token = create_refresh_token(user_id, version)
 
     await create_session(
         user_id=user_id,

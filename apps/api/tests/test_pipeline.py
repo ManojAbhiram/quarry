@@ -280,7 +280,7 @@ async def test_launch_falls_back_to_background_tasks_if_enqueue_fails(db, monkey
     async def fallback_fn(x):
         return x
 
-    await request_intake._launch_durable(bt, "u1", "r1", "pipeline.run", {}, fallback=(fallback_fn, 1))
+    await request_intake._launch_durable(bt, "u1", "r1", "pipeline.run", {}, fallback=(fallback_fn, 1), estimate={})
     assert len(bt.tasks) == 1
 
 

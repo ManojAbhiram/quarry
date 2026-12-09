@@ -40,6 +40,7 @@ from app.db.leads import (
 )
 from app.db.requests import (
     add_queries_to_lead_request,
+    fail_pending_request,
     get_request_by_id,
     request_exists,
     update_request_status,
@@ -1029,17 +1030,16 @@ async def run_direct_companies_background(
         require_connection()
         async with usage.tracked(user_id, request_id):
             await run_direct_companies_pipeline(request_id, companies, target_roles, user_id)
-    except BaseException as exc:  # catches asyncio.CancelledError too
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
         logger.error("Direct-companies pipeline failed for request %s: %s", request_id, exc, exc_info=True)
         try:
-            await update_request_status(
-                request_id, "Failed", failure_reason=str(exc) if isinstance(exc, ConnectionRequired) else "The run stopped unexpectedly (%s). Please try again." % type(exc).__name__
+            await fail_pending_request(
+                request_id, str(exc) if isinstance(exc, ConnectionRequired) else "The run stopped unexpectedly (%s). Please try again." % type(exc).__name__
             )
         except Exception:
             pass
-        # Re-raise CancelledError so the event loop can propagate cancellation correctly.
-        if isinstance(exc, asyncio.CancelledError):
-            raise
 
 
 # ── ICP filtering ─────────────────────────────────────────────────────────────
@@ -1115,17 +1115,16 @@ async def run_pipeline_background(
         await _load_verifier(user_id)
         async with usage.tracked(user_id, request_id):
             await run_lead_pipeline(request_id, data_dict)
-    except BaseException as exc:  # catches asyncio.CancelledError too
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
         logger.error("Pipeline failed for request %s: %s", request_id, exc, exc_info=True)
         try:
-            await update_request_status(
-                request_id, "Failed", failure_reason=str(exc) if isinstance(exc, ConnectionRequired) else "The run stopped unexpectedly (%s). Please try again." % type(exc).__name__
+            await fail_pending_request(
+                request_id, str(exc) if isinstance(exc, ConnectionRequired) else "The run stopped unexpectedly (%s). Please try again." % type(exc).__name__
             )
         except Exception:
             pass
-        # Re-raise CancelledError so the event loop can propagate cancellation correctly.
-        if isinstance(exc, asyncio.CancelledError):
-            raise
 
 
 # ── Retry a failed lead enrichment ────────────────────────────────────────────

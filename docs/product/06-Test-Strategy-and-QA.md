@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | What is tested, how, and what is still unverified |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-09 |
 
 ---
 
@@ -25,7 +25,7 @@
 | Frontend component and page | Vitest and Testing Library | CI and local runs | Pages, dialogs, forms, states, accessibility behaviors |
 | Static analysis | ruff, eslint | CI and local runs | Style and common defects |
 | Build | `vite build` | CI and local runs | The production bundle compiles |
-| Browser QA | Manual and scripted passes | Browser sessions | Real user flows and responsive layouts |
+| Browser QA | Playwright and manual passes | Chromium in CI and locally | Account setup, request launch with synthetic results, keyboard lead drawer, CSV download and two-account sharing at desktop and phone widths |
 | End-to-end against live services | None automated | n/a | **Gap**, see section 6 |
 
 # 3. How the suite is built
@@ -36,30 +36,34 @@
   providers. Each integration sits behind a port (an HTTP client protocol or a `CrmConnector`), and
   tests inject a fake.
 * The frontend mocks the API module and asserts on roles, labels and visible states, not implementation details.
-* Continuous integration runs Ruff, pytest, ESLint, Vitest and the web build.
+* Continuous integration runs Ruff, pytest, ESLint, Vitest, the web build, Chromium smoke tests, dependency audits and secret scanning.
+
+To run the browser smoke test locally, build `apps/web` with `npm run build`. From `apps/api`, install Chromium with `uv run playwright install chromium` and run `uv run pytest -q tests/browser` with `QUARRY_BROWSER_SMOKE=1` in the environment. It starts a temporary SQLite database and API, serves the built web app with the production CSP, and substitutes synthetic pipeline results.
 
 # 4. Coverage map
 
 | Area | Evidence (test modules) |
 |---|---|
-| Authentication, cookies, CSRF, refresh rotation | `test_auth_cookies.py`, `tests/db/test_identity.py` |
+| Authentication, cookies, CSRF, refresh rotation, password reset and SSE | `test_auth_cookies.py`, `tests/db/test_identity.py` |
 | Ownership and request hardening | `test_flow_hardening.py`, `tests/db/test_hardening.py`, `test_dependencies.py` |
 | Pipeline end to end | `test_pipeline.py` |
 | LLM failure handling and retry | `test_llm_failures.py` |
 | Scoring and exports | `test_scoring_and_export.py` |
-| Durable jobs: retry, backoff, cancel, recovery | `test_jobs.py` |
-| SSRF guard, DNS pinning, redirects, MX | `test_url_guard.py`, `_pinning`, `_mx`, `_careers`, `_tech_stack`, `_other_fetchers` |
+| Durable jobs: retry, backoff, cancel, recovery and concurrent launch limits | `test_jobs.py`, `test_usage_cost.py` |
+| SSRF guard, DNS pinning, redirects, MX and scraper response-size limit | `test_url_guard*.py`, `test_scraper_limits.py` |
 | Database layer and migrations | `tests/db/*` including `test_migrations.py` |
 | Email verification statuses, provenance, region, cost and usage, compliance | `tests/phase2/*` |
 | Outreach logic, footer, flow, mailbox connection, watch, waterfall, integrations | `tests/p3/*` |
 | Teams, request creation, CRM, invite email, background work | `tests/growth/*` |
-| Deployment environment | `test_deployment_env.py` |
+| Deployment environment, encryption rotation, readiness and SQLite snapshot restore | `test_deployment_env.py`, `test_security_crypto.py`, `test_ops.py` |
 | Personal AI and Serper keys, encryption, revisions, disconnect | `test_user_connections.py` |
 | Six direct provider protocols, anonymous discovery, capability eligibility | `test_user_connections.py` |
 | Concurrent user scopes, background reload and cleanup, missing connections | `test_connection_entrypoints.py` |
 | New-account introduction, eligibility, terminal progress | `test_user_connections.py` |
 | Account connection and introduction UI | `AIConnectionSettings.test.jsx`, `Profile.test.jsx`, `WelcomeTour.test.jsx`, `AuthContext.test.jsx` |
 | Frontend pages and dialogs | `*.test.jsx` beside each page, including mailbox test connection and regression tests |
+| Browser smoke and two-account sharing | `tests/browser/test_smoke.py` |
+| Contrast across seven palettes and both themes | `contrast.test.js` covers primary and semantic status badges, accent text, buttons and the logo |
 
 Pytest and Vitest reports record test counts and pass/fail status. Mocked transports verify application contracts. Live service checks cover provider compatibility, account entitlement and available credits.
 
@@ -80,13 +84,11 @@ Browser QA covers these behaviors alongside automated checks where available.
 | Gap | Risk | Plan |
 |---|---|---|
 | Real-service coverage: the full pipeline with a live Serper key, request details and the lead drawer with real leads, email verification providers, outbound SMTP and IMAP, HubSpot, the live cost estimate and sample run | Mocks can drift from real provider behavior | A scripted smoke run per integration before hosting; record results |
-| Shared requests and lists with two members in one workspace | The "Shared with" sections were only checked with one member | Two-account test, automated if possible |
 | LLM extraction accuracy | Hallucinated or wrong contacts | Build a labelled set of 100 to 200 leads; track precision and bounce rate |
 | Run duration and cost under load | Unknown capacity | Time real runs; record p50 and p95 |
-| No browser end-to-end suite | UI regressions between releases | Add Playwright smoke tests for sign-up, launch, results, export |
-| No load or soak test | Single-writer behavior under concurrency | A small concurrent-launch test |
-| No external security test or dependency scan | Unknown vulnerabilities | `pip-audit`, `npm audit` in CI; pen test before hosting |
-| Accessibility audit | Contrast of accents and status chips unchecked | Run an automated and manual audit across the seven palettes |
+| Sustained load and soak testing | Single-writer throughput under load is unmeasured | Time concurrent runs on the target host |
+| External security testing | Hosted controls and integration paths need review | Test the hosted candidate before launch |
+| Screen-reader and full-page accessibility audit | Browser keyboard checks and colour-token tests cover the core paths | Review the results table and lead drawer with assistive technology |
 
 # 7. Release gate
 

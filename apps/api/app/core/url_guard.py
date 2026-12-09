@@ -40,6 +40,19 @@ class UnsafeURLError(ValueError):
     """The URL points somewhere the scraper must not fetch."""
 
 
+class UnsafeResponseError(ValueError):
+    """The response cannot be read within the configured bounds."""
+
+
+def check_response_size(headers, max_bytes: int) -> None:
+    # Bounded callers request identity encoding so a tiny compressed body cannot expand in memory.
+    if headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise UnsafeResponseError("server returned a non-identity content encoding")
+    length = headers.get("content-length")
+    if length and length.isascii() and length.isdecimal() and int(length) > max_bytes:
+        raise UnsafeResponseError(f"response exceeds {max_bytes} bytes")
+
+
 def _is_public(ip: str) -> bool:
     address = ipaddress.ip_address(ip.split("%")[0])
     if address.version == 6 and address.ipv4_mapped:
@@ -144,34 +157,59 @@ class _PinnedAdapter(HTTPAdapter):
         super().init_poolmanager(connections, maxsize, block=block, server_hostname=self._server_hostname, **pool_kwargs)
 
 
+class _PinnedSession(requests.Session):
+    def resolve_redirects(self, *args, **kwargs):
+        # Requests otherwise consumes the body even with allow_redirects=False to populate Response.next.
+        return iter(())
+
+
 def _pinned_url(parsed, ip: str) -> str:
     host = f"[{ip}]" if ":" in ip else ip
     netloc = f"{host}:{parsed.port}" if parsed.port else host
     return urlunparse(parsed._replace(netloc=netloc))
 
 
-def _get_once(url: str, headers: dict, kwargs: dict) -> requests.Response:
+def _get_once(url: str, headers: dict, kwargs: dict, max_bytes: int | None) -> requests.Response:
     parsed, host, port = _parse_target(url)
     addresses = resolve_public(host, port)
     request_headers = {**headers, "Host": parsed.netloc.rpartition("@")[2]}
     last_error: Exception | None = None
     for ip in addresses:  # fall back to the next address like a normal client would
-        with requests.Session() as session:
+        with _PinnedSession() as session:
             session.mount("https://", _PinnedAdapter(host))
             try:
-                return session.get(_pinned_url(parsed, ip), allow_redirects=False, headers=request_headers, **kwargs)
+                response = session.get(_pinned_url(parsed, ip), allow_redirects=False, headers=request_headers, **kwargs)
             except requests.ConnectionError as exc:
                 last_error = exc
+                continue
+            if max_bytes is None:
+                return response
+            with response:
+                if response.is_redirect or not response.ok:
+                    return response
+                check_response_size(response.headers, max_bytes)
+                body = bytearray()
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    if len(body) + len(chunk) > max_bytes:
+                        raise UnsafeResponseError(f"response exceeds {max_bytes} bytes")
+                    body.extend(chunk)
+                # Return the same eagerly buffered Response contract as requests.get.
+                response._content = bytes(body)
+                response._content_consumed = True
+                return response
     raise last_error  # type: ignore[misc]  # addresses is never empty
 
 
-def safe_get(url: str, **kwargs) -> requests.Response:
+def safe_get(url: str, *, max_bytes: int | None = None, **kwargs) -> requests.Response:
     """``requests.get`` that validates each hop, then connects to the address it checked."""
     kwargs.pop("allow_redirects", None)
     headers = dict(kwargs.pop("headers", None) or {})
+    if max_bytes is not None:
+        headers["Accept-Encoding"] = "identity"
+        kwargs["stream"] = True
     current = url
     for _ in range(_MAX_REDIRECTS + 1):
-        response = _get_once(current, headers, kwargs)
+        response = _get_once(current, headers, kwargs, max_bytes)
         location = response.headers.get("location")
         if response.status_code in _REDIRECT_CODES and location:
             current = urljoin(current, location)
