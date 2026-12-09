@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import re
 from pathlib import Path
 
@@ -25,6 +27,26 @@ def test_health_endpoint(client):
     assert r.status_code == 200 and r.json()["status"] == "ok"
 
 
+def test_readiness_returns_503_without_a_database(client):
+    assert client.get("/api/ready").status_code == 503
+
+
+async def test_readiness_checks_the_initialized_database(db):
+    from app.main import ready
+
+    assert await ready() == {"status": "ok"}
+
+
 def test_deploy_files_exist():
     for p in ("apps/api/Dockerfile", "apps/web/Dockerfile", "docker-compose.yml", "DEPLOYMENT.md"):
         assert (ROOT / p).is_file(), p
+
+
+def test_proxy_policy_allows_the_theme_bootstrap_and_omits_query_strings_from_logs():
+    proxy = (ROOT / "apps/web/nginx.conf").read_text(encoding="utf-8")
+    html = (ROOT / "apps/web/index.html").read_text(encoding="utf-8")
+    script = re.search(r"<script>(.*?)</script>", html, re.S)[1]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    assert f"script-src 'self' 'sha256-{digest}'" in proxy
+    assert "$request_method $uri $server_protocol" in proxy
+    assert "add_header Referrer-Policy no-referrer always;" in proxy

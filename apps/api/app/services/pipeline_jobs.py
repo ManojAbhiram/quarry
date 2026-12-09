@@ -9,11 +9,11 @@ The user's Serper key is never stored in the payload (it is a credential); handl
 """
 from app import jobs
 from app.core.logger import logger
-from app.db.requests import get_request_by_id, update_request_status
+from app.db.requests import (
+    PIPELINE_DIRECT, PIPELINE_RUN, fail_pending_request, get_request_by_id, update_request_status,
+)
 from app.db.users import get_user_serper_key
 
-PIPELINE_RUN = "pipeline.run"
-PIPELINE_DIRECT = "pipeline.direct"
 LEAD_RETRY_ENRICHMENT = "lead.retry_enrichment"
 
 # One automatic resume after a restart; the pipeline itself already handles its own failures.
@@ -24,7 +24,9 @@ async def _prepare(request_id: str, user_id: str) -> str:
     """Return the user's Serper key, and clear a stale 'Failed' left by an interrupted earlier attempt."""
     key = await get_user_serper_key(user_id)
     if not key:
-        raise jobs.PermanentJobError("No Serper API key configured for this user")
+        reason = "No Serper API key configured for this user"
+        await fail_pending_request(request_id, reason)
+        raise jobs.PermanentJobError(reason)
     doc = await get_request_by_id(request_id, user_id)
     if doc is None:
         raise jobs.PermanentJobError("Request no longer exists")

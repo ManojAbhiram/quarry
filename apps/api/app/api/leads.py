@@ -1,21 +1,17 @@
 import asyncio
 import json
-from typing import List, Optional
+from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from fastapi.security import HTTPAuthorizationCredentials
-from jose import JWTError, jwt
 from pydantic import BaseModel
 
-from app.core.config import settings
-from app.core.cookies import ACCESS_COOKIE
 from app.core.logger import logger
 from app.db.leads import get_lead_for_user, update_lead_fields
 from app.db.requests import get_request_by_id
 from app.db.signals import save_intent_analysis
 from app.db.users import get_user_serper_key
-from app.services.auth import bearer_scheme, get_current_user
+from app.services.auth import get_current_user
 from app.services.serper import current_serper_key
 from app.services.leads import (
     get_decision_makers_service,
@@ -38,42 +34,11 @@ from app.provenance import summarize
 router = APIRouter(prefix="/leads", tags=["leads"])
 
 
-async def _get_current_user_sse(
-    request: Request,
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    token: Optional[str] = Query(None),
-):
-    """Auth dependency for SSE endpoints: accepts bearer header OR ?token= query param."""
-    from app.db.users import get_user_by_id
-
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or expired token",
-    )
-
-    raw_token = credentials.credentials if credentials else (token or request.cookies.get(ACCESS_COOKIE))
-    if not raw_token:
-        raise credentials_exception
-
-    try:
-        payload = jwt.decode(raw_token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        user_id: Optional[str] = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-    except JWTError:
-        raise credentials_exception from None
-
-    user = await get_user_by_id(user_id)
-    if user is None:
-        raise credentials_exception
-    return user
-
-
 @router.get("/status/{request_id}/stream")
 async def stream_request_status(
     request_id: str,
     request: Request,
-    current_user: dict = Depends(_get_current_user_sse),
+    current_user: dict = Depends(get_current_user),
 ):
     """SSE endpoint that streams status updates for a lead request until terminal state."""
     terminal = {"completed", "failed"}

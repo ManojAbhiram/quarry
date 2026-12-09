@@ -2,7 +2,7 @@
 
 Official product, technical, and operational documentation for Quarry.
 
-Last reviewed: 18 November 2026. These documents describe the implementation in this repository; they do not certify a hosted deployment or live-provider validation.
+Last reviewed 9 December 2026. Hosted deployment and live-provider acceptance are tracked in the [release plan](product/08-Roadmap-and-Release-Plan.md).
 
 ## Getting started
 
@@ -11,7 +11,7 @@ Last reviewed: 18 November 2026. These documents describe the implementation in 
 - [Deployment and Operations](product/05-Deployment-and-Operations.md): configuration, deployment, backups, and troubleshooting.
 - [Repository setup](../README.md): local development commands and project layout.
 
-Research requires a personal Serper key and a configured AI connection. OpenRouter currently supports model discovery and selection. The other five AI adapters have deferred model setup; saving a key alone does not enable AI work. See the [provider metadata policy](provider-metadata-policy.md).
+Research requires a personal Serper key and a configured AI connection with a primary model. OpenRouter supports public model discovery. The other five providers accept manual model IDs. See the [provider metadata policy](provider-metadata-policy.md).
 
 ## Product and engineering reference
 
@@ -47,6 +47,4 @@ The following records preserve earlier proposals and implementation decisions. T
 
 Update Markdown sources when behavior changes and regenerate the corresponding PDFs. Keep current instructions independent of implementation history and local machine paths. Mark proposals and historical evidence explicitly, and distinguish implemented behavior from live-service verification and planned work. Interactive API documentation is available at `/docs` on a running API.
 
-The Customer Guide uses its original Quarry-branded layout. Regenerate it from the repository root with `apps/api/.venv/Scripts/python.exe docs/product/build_product_guide.py`. The [guide renderer](product/build_product_guide.py) preserves the navy cover, cyan accents, Segoe UI typography, tables, and workflow diagrams. It requires ReportLab from the API dependencies and the Segoe UI/Consolas font files; use `--font-dir` when those fonts are stored elsewhere.
-
-The Customer Guide uses its original Quarry-branded layout. Regenerate it from the repository root with `apps/api/.venv/Scripts/python.exe docs/product/build_product_guide.py`. The [guide renderer](product/build_product_guide.py) preserves the navy cover, cyan accents, Segoe UI typography, tables, and workflow diagrams. It requires ReportLab from the API dependencies and the Segoe UI/Consolas font files; use `--font-dir` when those fonts are stored elsewhere.
+The product PDFs share the Quarry print stylesheet. From the repository root, run `apps/api/.venv/Scripts/python.exe docs/product/build_product_pdfs.py --gstack-root <gstack-installation>`. The builder uses the API environment, Playwright Chromium, and the local gstack Markdown and diagram renderers. Pass Markdown file stems such as `02-System-Design` to rebuild selected editions. Set `--out-dir` to render a separate preview set. [PDF builder](product/build_product_pdfs.py) · [Print stylesheet](product/product-print.css)

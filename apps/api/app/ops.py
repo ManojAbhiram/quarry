@@ -1,0 +1,77 @@
+"""Local SQLite backup and operator health checks for a Quarry installation."""
+import argparse
+import json
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def _read_only(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def backup_database(source: Path, destination: Path) -> None:
+    """Create a consistent snapshot, including committed data still in the WAL."""
+    with closing(_read_only(source)) as live:
+        os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        try:
+            with closing(sqlite3.connect(destination)) as snapshot:
+                live.backup(snapshot)
+                result = snapshot.execute("PRAGMA integrity_check").fetchall()
+                if result != [("ok",)]:
+                    raise sqlite3.DatabaseError("The backup failed SQLite's integrity check.")
+        except BaseException:
+            destination.unlink()
+            raise
+
+
+def database_status(source: Path) -> dict:
+    with closing(_read_only(source)) as db:
+        db.execute("BEGIN")
+        jobs = dict(db.execute("SELECT status, count(*) FROM jobs GROUP BY status"))
+        oldest_due_age = db.execute("""
+            SELECT coalesce(max(round((julianday('now') - julianday(run_at)) * 86400)), 0)
+            FROM jobs WHERE status = 'queued' AND julianday(run_at) <= julianday('now')
+        """).fetchone()[0]
+        failed_last_day = db.execute("""
+            SELECT count(*) FROM jobs
+            WHERE status = 'failed' AND julianday(json_extract(data, '$.finished_at."$dt"')) >= julianday('now', '-1 day')
+        """).fetchone()[0]
+        cost, searches, llm = db.execute("""
+            SELECT coalesce(sum(cost_usd), 0), coalesce(sum(json_extract(data, '$.serper_calls')), 0),
+                   coalesce(sum(json_extract(data, '$.llm_calls')), 0)
+            FROM usage_events WHERE julianday(created_at) >= julianday('now', '-1 day')
+        """).fetchone()
+    return {
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "jobs_by_status": jobs,
+        "oldest_due_job_seconds": int(oldest_due_age),
+        "failed_jobs_last_24h": failed_last_day,
+        "provider_usage_last_24h": {
+            "estimated_cost_usd": round(cost, 4), "serper_calls": searches, "llm_calls": llm,
+        },
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", type=Path, default=Path("/data/quarry.db"))
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    backup = subcommands.add_parser("backup", help="write a verified snapshot to a new file")
+    backup.add_argument("destination", type=Path)
+    status = subcommands.add_parser("status", help="print queue and provider usage as JSON")
+    status.add_argument("--max-queue-age", type=int, help="exit nonzero when a due job exceeds this age in seconds")
+    args = parser.parse_args()
+    if args.command == "backup":
+        backup_database(args.database, args.destination)
+        print(args.destination)
+        return 0
+    result = database_status(args.database)
+    print(json.dumps(result))
+    return int(args.max_queue_age is not None and result["oldest_due_job_seconds"] > args.max_queue_age)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

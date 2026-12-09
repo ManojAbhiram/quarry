@@ -2,8 +2,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import hashlib
 import uuid
-from jose import JWTError, jwt
 import bcrypt
+import jwt
+from jwt import InvalidTokenError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
@@ -12,6 +13,10 @@ from app.core.cookies import ACCESS_COOKIE, check_csrf
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _decode_token(token: str) -> dict:
+    return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM], options={"require": ["sub", "exp"]})
 
 
 def refresh_token_expiry() -> datetime:
@@ -30,62 +35,63 @@ def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode(), hashed.encode())
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, auth_version: int = 0) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    return jwt.encode({"sub": user_id, "exp": expire, "type": "access"}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-
-
-def create_refresh_token(user_id: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    # jti makes every refresh token unique: sessions are keyed by the token hash, so two tokens issued for the
-    # same user in the same second must not be identical.
-    claims = {"sub": user_id, "exp": expire, "type": "refresh", "jti": uuid.uuid4().hex}
+    claims = {"sub": user_id, "exp": expire, "type": "access", "ver": auth_version}
     return jwt.encode(claims, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-def create_password_reset_token(user_id: str) -> str:
+def create_refresh_token(user_id: str, auth_version: int = 0) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    # jti makes every refresh token unique: sessions are keyed by the token hash, so two tokens issued for the
+    # same user in the same second must not be identical.
+    claims = {"sub": user_id, "exp": expire, "type": "refresh", "jti": uuid.uuid4().hex, "ver": auth_version}
+    return jwt.encode(claims, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def create_password_reset_token(user_id: str, auth_version: int) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES)
     return jwt.encode(
-        {"sub": user_id, "exp": expire, "type": "password_reset"},
+        {"sub": user_id, "exp": expire, "type": "password_reset", "ver": auth_version},
         settings.SECRET_KEY,
         algorithm=settings.ALGORITHM,
     )
 
 
-async def verify_password_reset_token(token: str) -> str:
-    """Validates a password-reset token and returns user_id. Raises HTTPException on failure."""
-    exc = HTTPException(
+def invalid_password_reset() -> HTTPException:
+    return HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="Invalid or expired password reset token",
     )
+
+
+def verify_password_reset_token(token: str) -> tuple[str, int]:
+    """Return the account and credential version to compare in the reset transaction."""
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        if payload.get("type") != "password_reset":
-            raise exc
-        user_id: Optional[str] = payload.get("sub")
-        if user_id is None:
-            raise exc
-    except JWTError:
-        raise exc from None
-    return user_id
+        payload = _decode_token(token)
+    except InvalidTokenError:
+        raise invalid_password_reset() from None
+    if payload.get("type") != "password_reset" or not payload.get("sub") or type(payload.get("ver")) is not int:
+        raise invalid_password_reset()
+    return payload["sub"], payload["ver"]
 
 
-async def verify_refresh_token(token: str) -> str:
-    """Validates a refresh token and returns the user_id (sub). Raises HTTPException on failure."""
+def verify_refresh_token(token: str) -> tuple[str, int]:
+    """Return the account and credential version for a valid refresh token."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired refresh token",
     )
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = _decode_token(token)
         if payload.get("type") != "refresh":
             raise credentials_exception
         user_id: Optional[str] = payload.get("sub")
         if user_id is None:
             raise credentials_exception
-    except JWTError:
+    except InvalidTokenError:
         raise credentials_exception from None
-    return user_id
+    return user_id, payload.get("ver", 0)
 
 
 def token_from_request(request: Request, credentials: Optional[HTTPAuthorizationCredentials]) -> Optional[str]:
@@ -120,17 +126,17 @@ async def get_current_user(
     if not token:
         raise credentials_exception
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = _decode_token(token)
         if payload.get("type") not in (None, "access"):
             raise credentials_exception
         user_id: Optional[str] = payload.get("sub")
         if user_id is None:
             raise credentials_exception
-    except JWTError:
+    except InvalidTokenError:
         raise credentials_exception from None
 
     user = await get_user_by_id(user_id)
-    if user is None:
+    if user is None or payload.get("ver", 0) != user.get("auth_version", 0):
         raise credentials_exception
     from app.services.connections import connection_from_user, current_connection
     from app.services.serper import current_serper_key

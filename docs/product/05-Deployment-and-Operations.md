@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | How to build, configure, deploy, run, back up, upgrade and troubleshoot Quarry |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-09 |
 | **Audience** | Service operators and maintainers |
 
 ---
@@ -41,7 +41,7 @@ duplicate runs and write contention. The Dockerfile starts uvicorn with a single
 # 3. Configuration
 
 1. Copy `.env.production.example` to `.env.production`. It documents deployment settings. Real values go
-   only in `.env.production`.
+   in a local untracked file or through the hosted environment's secret injection.
 2. Set `SECRET_KEY` (generate with `openssl rand -hex 32`). The API refuses to start without it. Search and AI keys are saved per user in Account settings; no operator search/AI key is required or used as a fallback.
 3. For a public deployment set:
 
@@ -55,11 +55,12 @@ duplicate runs and write contention. The Dockerfile starts uvicorn with a single
 | `OUTREACH_POSTAL_ADDRESS` | Real sender postal address (required for compliant sending) |
 | `GOOGLE_REDIRECT_URI` | Registered with Google if Google sign-in is on |
 
-4. If web and API are on different sites, build the web image with
-   `--build-arg VITE_API_URL=https://api.example.com/api`.
+4. If web and API are on different origins, build the web image with
+   `--build-arg VITE_API_URL=https://api.example.com/api` and include that exact API origin in the CSP `connect-src`.
 
-Keep `.env.production`, API keys and the SQLite file in protected storage. Keep a secret manager copy of `SECRET_KEY`: losing
-or rotating it makes stored credentials (mailbox passwords, provider keys) unreadable.
+**Data key rotation.** In the deployment secret manager, store `SECRET_KEY` separately from `DATA_ENCRYPTION_KEYS`, a JSON object from version IDs to Fernet keys. Set `DATA_ENCRYPTION_ACTIVE_KEY` to the version used for new credentials. To rotate, add a new key, set it active and restart. Keep older versions until the corresponding credentials and recoverable backups have been migrated or expired. For an instance with unversioned credentials, retain their original Fernet key in `DATA_ENCRYPTION_LEGACY_KEY` before rotating `SECRET_KEY`. The original Fernet key is the URL-safe Base64 encoding of the SHA-256 digest of the original signing secret. Test an existing credential after rotation.
+
+Keep `SECRET_KEY` stable for ordinary data-key rotation. Rotating it also invalidates existing sessions and links signed with the previous secret, including opt-out, unsubscribe and tracking links.
 
 # 4. First deployment
 
@@ -75,8 +76,9 @@ scheduler, and marks orphaned `Pending` requests as failed (except those with a 
 
 After signing in, configure the account's personal Serper key and AI connection before research. Save the provider key, then select models from the OpenRouter catalogue or enter model IDs for the other five providers. Saving keys makes no provider call. See [Personal API Connections](../user-api-connections.md).
 
-Put TLS in front: point your proxy at port 8080 and forward `X-Forwarded-Proto`. Do not expose 8080 or 8000 directly
-to the internet.
+Point the host's TLS proxy at `127.0.0.1:8080` and send `Strict-Transport-Security` on HTTPS responses. Compose binds both ports to loopback. The bundled nginx supplies the application security headers and access logs request paths without query strings.
+
+Configure `FORWARDED_ALLOW_IPS` with the actual trusted proxy addresses on the API's network. Have the public edge replace client-supplied forwarded headers. Verify that the API sees distinct client addresses through the deployed proxy chain so auth rate limits apply per client.
 
 # 5. Local development
 
@@ -110,15 +112,13 @@ SQLite in WAL mode is safe to copy only with the right method.
 
 | Method | Command | Notes |
 |---|---|---|
-| Online backup (recommended) | `docker compose exec api python -c "import sqlite3; s=sqlite3.connect('/data/quarry.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"` then copy `backup.db` out | Consistent while the app runs |
+| Online backup | `docker compose exec -T api python -m app.ops backup /data/quarry-YYYY-MM-DD.db` then copy the snapshot out using `docker compose cp` | Captures committed WAL data and verifies SQLite integrity. Each backup requires a new filename |
 | Cold copy | `docker compose stop api`, copy the volume contents including `-wal` and `-shm`, `docker compose start api` | Simple, short downtime |
 
 **Restore.** Stop `api`, replace `/data/quarry.db` (remove stale `-wal` and `-shm`), start `api`. Test a restore at
 least once before relying on backups.
 
-**Schedule.** Daily backups with 14 days of retention is a sensible start. Keep backups encrypted and in a different
-location from the volume. Remember backups contain third-party personal data: erasure requests apply to them too, so
-keep retention short and document it.
+**Schedule.** Configure a daily host job that creates a dated snapshot and copies it to encrypted storage outside the volume. Set the backup retention policy and have the scheduler report failures. Rehearse restoration on a separate volume and reapply erasures recorded after the snapshot date.
 
 # 8. Scheduled work
 
@@ -138,16 +138,15 @@ Set `P3_SCHEDULER=false` to stop the periodic loop (for example during maintenan
 | Signal | How to check |
 |---|---|
 | Liveness | `GET /api/health`; the container HEALTHCHECK calls it every 30 s |
-| Job health | `GET /api/jobs?status=failed`; watch for growing `queued` and old `running` rows |
+| Readiness | `GET /api/ready` verifies the database can be read |
+| Job health | `docker compose exec -T api python -m app.ops status --max-queue-age 300` reports queue depth, recent failures and due-job age. It exits nonzero if a job has been due for over five minutes |
 | Run outcomes | Request `status` and `failure_reason` in the app |
-| Spend | `GET /api/usage/summary` (estimated, not billed) |
+| Spend | Operator status reports estimated spend, Serper calls and AI calls for the past 24 hours. `GET /api/usage/summary` gives the requesting account's usage |
 | Mailbox health | Mailbox `paused` and `pause_reason`; bounce rate in sequence stats |
 | Webhook health | Delivery log per webhook |
-| Logs | `docker compose logs -f api` |
+| Logs | `docker compose logs -f api web`; nginx access logs include request duration and HTTP status |
 
-**Gap:** there is no metrics, tracing or paging system. Before hosting for others, add: request latency and error
-rate, queue depth and oldest queued job age, job failure rate, disk usage of the volume, and daily LLM and Serper
-spend. Monitor uptime using `/api/health`.
+Before hosting, attach an uptime monitor to `/api/ready` and route nonzero queue checks to the operator. Collect proxy latency and 5xx rates, daily provider usage and volume free space using the host's monitoring stack.
 
 # 10. Capacity and limits
 
@@ -155,6 +154,8 @@ spend. Monitor uptime using `/api/health`.
 |---|---|---|
 | API processes | 1 | Move to Postgres before adding more |
 | Concurrent jobs | `JOB_WORKER_CONCURRENCY` (4) | Raise cautiously; writes still serialize |
+| Active runs per account | `MAX_ACTIVE_RUNS_PER_USER` (3) | Wait for a run to finish or cancel it |
+| Scraper HTTP body per response | `MAX_SCRAPE_RESPONSE_BYTES` (2 MiB) | Oversized pages are skipped |
 | `num_leads` per request | 200 | Hard validation |
 | Mailbox daily cap | 40 default | Per mailbox setting |
 | Disk | The volume | Monitor; SQLite grows with leads and the search cache |
@@ -204,6 +205,8 @@ The LLM call failed or returned unparsable output. The lead is kept with a reaso
 4. Check `/api/health`, log in, open a recent request, and confirm the job list is healthy.
 5. Roll back by redeploying the previous image and restoring the backup if a migration ran.
 
+Password reset links issued before the single-use version was deployed must be requested again.
+
 # 13. Pre-hosting checklist
 
 * [ ] Legal review complete; privacy notice and terms published (see document 04)
@@ -215,5 +218,5 @@ The LLM call failed or returned unparsable output. The lead is kept with a reaso
 * [ ] Monitoring and uptime checks in place
 * [ ] Test account setup, including encrypted keys, OpenRouter discovery, manual model entry, and the new-account introduction
 * [ ] End-to-end run with real keys: pipeline, verification providers, SMTP and IMAP, HubSpot
-* [ ] Two-account check of shared lists and requests in one workspace
-* [ ] Dependency and secret scanning enabled in CI
+* [x] Two-account Chromium check of shared lists and requests in one workspace
+* [x] Dependency and secret scanning configured in CI

@@ -202,6 +202,61 @@ async def test_sample_run_is_rate_limited_per_day(api, signup, monkeypatch):
     assert (await api.post("/api/usage/sample-run", headers=h, json=body())).status_code == 429
 
 
+async def test_concurrent_launch_admission_is_shared_by_both_run_types(api, signup, monkeypatch):
+    import asyncio
+
+    from app.api import request_intake
+    from app.core.config import settings
+
+    monkeypatch.setattr(request_intake, "require_connection", lambda: None)
+    monkeypatch.setattr(settings, "MAX_ACTIVE_RUNS_PER_USER", 1, raising=False)
+
+    async def configured_user(email):
+        headers, uid = await signup(email)
+        await TABLES["users"].update(uid, {"serper_api_key_encrypted": encrypt_secret("test-serper-key")})
+        return headers
+
+    headers = await configured_user("runs@t.com")
+    other = await configured_user("other-runs@t.com")
+    icp, direct = "/api/requests/launch", "/api/requests/launch-direct"
+    companies = {"companies": ["Acme"]}
+    results = await asyncio.gather(
+        api.post(icp, headers=headers, json=body()),
+        api.post(direct, headers=headers, json=companies),
+    )
+    assert sorted(r.status_code for r in results) == [202, 429]
+    assert (await api.post(direct, headers=other, json=companies)).status_code == 202
+    jobs = (await api.get("/api/jobs", headers=headers)).json()["jobs"]
+    assert len(jobs) == 1
+    assert (await api.post(f"/api/jobs/{jobs[0]['id']}/cancel", headers=headers)).status_code == 200
+    accepted = next(result.json()["request_id"] for result in results if result.status_code == 202)
+    assert (await TABLES["requests"].get(_id=accepted))["failure_reason"] == "This run was cancelled."
+    assert (await api.post(direct, headers=headers, json=companies)).status_code == 202
+
+
+async def test_interrupted_launch_releases_the_reserved_slot(api, signup, monkeypatch):
+    import asyncio
+
+    from app.api import request_intake
+    from app.core.config import settings
+
+    async def interrupted_enqueue(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(request_intake, "require_connection", lambda: None)
+    monkeypatch.setattr(settings, "MAX_ACTIVE_RUNS_PER_USER", 1)
+    headers, uid = await signup()
+    await TABLES["users"].update(uid, {"serper_api_key_encrypted": encrypt_secret("test-serper-key")})
+    companies = {"companies": ["Acme"]}
+    with monkeypatch.context() as patch:
+        patch.setattr(request_intake.jobs, "enqueue", interrupted_enqueue)
+        with pytest.raises(asyncio.CancelledError):
+            await api.post("/api/requests/launch-direct", headers=headers, json=companies)
+    requests = await TABLES["requests"].find()
+    assert len(requests) == 1 and requests[0]["status"] == "Failed"
+    assert (await api.post("/api/requests/launch-direct", headers=headers, json=companies)).status_code == 202
+
+
 @pytest.mark.parametrize("path", ["/api/requests/launch", "/api/requests/launch-direct"])
 async def test_launch_ignores_legacy_monthly_quotas(api, signup, monkeypatch, path):
     from app.api import request_intake

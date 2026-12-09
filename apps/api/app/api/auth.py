@@ -12,21 +12,20 @@ from app.db.users import (
     get_user_by_email,
     get_user_by_id,
     insert_user,
-    update_user,
+    reset_password as reset_user_password,
 )
 from app.db.organizations import create_organization
 from app.db.user_sessions import (
     create_session,
-    delete_session,
     delete_session_by_token_hash,
-    get_session_by_token_hash,
     purge_expired_sessions,
+    rotate_session,
 )
 from app.services.auth import (
     hash_password, verify_password, hash_token,
     create_access_token, create_refresh_token, verify_refresh_token,
     create_password_reset_token, verify_password_reset_token,
-    refresh_token_expiry,
+    refresh_token_expiry, invalid_password_reset,
 )
 from app.services.email import send_password_reset_email
 from app.schemas import (
@@ -101,8 +100,9 @@ async def login(body: LoginRequest, request: Request, response: Response):
 
     logger.info("User logged in: %s", body.email)
     user_id = str(user["_id"])
-    access_token = create_access_token(user_id)
-    refresh_token = create_refresh_token(user_id)
+    version = user.get("auth_version", 0)
+    access_token = create_access_token(user_id, version)
+    refresh_token = create_refresh_token(user_id, version)
 
     await create_session(
         user_id=user_id,
@@ -124,27 +124,15 @@ async def refresh(request: Request, response: Response, body: RefreshRequest | N
             check_csrf(request)  # cookie-borne credential: require the CSRF header
     if not old_token:
         raise HTTPException(status_code=401, detail="Missing refresh token")
-    user_id = await verify_refresh_token(old_token)
+    user_id, version = verify_refresh_token(old_token)
     user = await get_user_by_id(user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail="User not found")
-
-    old_hash = hash_token(old_token)
-    session = await get_session_by_token_hash(old_hash)
-    if session is None:
+    if user is None or user.get("auth_version", 0) != version:
         raise HTTPException(status_code=401, detail="Session expired or already refreshed")
 
-    new_access_token = create_access_token(user_id)
-    new_refresh_token = create_refresh_token(user_id)
-
-    await delete_session(session["_id"])
-    await create_session(
-        user_id=user_id,
-        token_hash=hash_token(new_refresh_token),
-        expires_at=refresh_token_expiry(),
-        ip_address=request.client.host if request.client else None,
-        user_agent=request.headers.get("user-agent"),
-    )
+    new_access_token = create_access_token(user_id, version)
+    new_refresh_token = create_refresh_token(user_id, version)
+    if not await rotate_session(user_id, hash_token(old_token), hash_token(new_refresh_token), refresh_token_expiry()):
+        raise HTTPException(status_code=401, detail="Session expired or already refreshed")
     logger.info("Token refreshed for user_id: %s", user_id)
     set_auth_cookies(response, new_access_token, new_refresh_token)
     return RefreshResponse(access_token=new_access_token, refresh_token=new_refresh_token)
@@ -178,7 +166,7 @@ async def csrf_token(request: Request, response: Response):
 async def forgot_password(body: ForgotPasswordRequest):
     user = await get_user_by_email(body.email)
     if user:
-        token = create_password_reset_token(str(user["_id"]))
+        token = create_password_reset_token(str(user["_id"]), user.get("auth_version", 0))
         try:
             await send_password_reset_email(body.email, token)
             logger.info("Password reset email sent to %s", body.email)
@@ -189,12 +177,9 @@ async def forgot_password(body: ForgotPasswordRequest):
 
 @router.post("/reset-password", status_code=status.HTTP_200_OK, dependencies=[Depends(auth_rate_limit)])
 async def reset_password(body: ResetPasswordRequest):
-    user_id = await verify_password_reset_token(body.token)
-    user = await get_user_by_id(user_id)
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    await update_user(str(user["_id"]), {"password_hash": hash_password(body.new_password)})
+    user_id, version = verify_password_reset_token(body.token)
+    if not await reset_user_password(user_id, version, hash_password(body.new_password)):
+        raise invalid_password_reset()
     logger.info("Password reset successfully for user_id: %s", user_id)
     return {"message": "Password has been reset successfully. You can now log in with your new password."}
 

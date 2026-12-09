@@ -4,7 +4,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
+from sqlalchemy import text
 
+from app.db import engine
 from app.db.engine import connect_db, close_db
 from app.db.requests import fail_orphaned_requests
 from app.api import auth, users, requests, leads, request_intake, competitors, tech_stack
@@ -21,6 +23,7 @@ from app.api import usage as usage_router
 from app.api import lists as lead_lists_router
 from app.api import teams as teams_router, integrations as integrations_router
 from app.core.config import settings
+from app.core.security_crypto import validate_encryption_config
 from app.p3 import wiring as p3_wiring
 from app.core.logger import logger
 import traceback
@@ -29,6 +32,7 @@ import traceback
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(f"Starting up {settings.PROJECT_NAME}...")
+    validate_encryption_config()
     await connect_db()
     pipeline_jobs.register_handlers()
     crm_jobs.register_handlers()
@@ -110,3 +114,14 @@ app.include_router(integrations_router.hooks_router, prefix=settings.API_V1_STR)
 @app.get(f"{settings.API_V1_STR}/health")
 async def health():
     return {"status": "ok", "project": settings.PROJECT_NAME, "version": settings.VERSION}
+
+
+@app.get(f"{settings.API_V1_STR}/ready")
+async def ready():
+    try:
+        async with engine.read_session() as session:
+            await session.execute(text("SELECT 1 FROM schema_migrations LIMIT 1"))
+    except Exception as exc:
+        logger.warning("Readiness check failed: %s", type(exc).__name__)
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
+    return {"status": "ok"}

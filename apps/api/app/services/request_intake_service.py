@@ -9,16 +9,17 @@ Layer contract:
 import asyncio
 import io
 import logging
-from datetime import datetime
+from contextlib import asynccontextmanager
 from typing import List, Optional
 
 from fastapi import HTTPException, UploadFile
 
+from app.core.config import settings
 from app.core.utils import normalize_urls_list
 
 from app.db.competitor_analyses import upsert_competitor_analysis
 from app.db.icp_profiles import upsert_icp_profile
-from app.db.requests import get_request_by_id, insert_complete_lead_request, replace_request
+from app.db.requests import RunAdmissionError, admit_pipeline_run, fail_unqueued_run
 from app.db.product_intake import upsert_product_intake
 from app.schemas.request_intake import (
     RequestIntakeCreate,
@@ -248,49 +249,53 @@ def _build_ideal_lead_profile(intake, icp) -> str:
     )
 
 
+async def _admit_request(doc: dict, user_id: str, draft_id: str | None) -> str:
+    try:
+        return await admit_pipeline_run(doc, user_id, draft_id, settings.MAX_ACTIVE_RUNS_PER_USER)
+    except RunAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+
+
+@asynccontextmanager
+async def pipeline_handoff(request_id: str, user_id: str):
+    """Release an admission slot if the request stops before a durable job can take over."""
+    try:
+        yield
+    except BaseException:
+        try:
+            await fail_unqueued_run(request_id, user_id)
+        except Exception:
+            logger.exception("Could not reconcile interrupted launch for request %s", request_id)
+        raise
+
+
 async def create_request(
     body: RequestIntakeCreate,
     user_id: str,
     draft_id: Optional[str] = None,
 ) -> str:
     """Persist the request (new or from draft) and return the request_id."""
-    created_at = datetime.utcnow()
-
-    if draft_id:
-        doc = await get_request_by_id(draft_id, user_id)
-        if not doc:
-            raise HTTPException(status_code=404, detail="Draft request not found")
-        created_at = doc.get("created_at", created_at)
-
     request_doc = {
         "title": f"{body.product_intake.product_name} Lead Request",
         "business_type": body.product_intake.product_category,
         "target_location": body.product_intake.target_geographies,
         "ideal_lead_profile": _build_ideal_lead_profile(body.product_intake, body.icp_dimensions),
         "product_description": body.product_intake.product_description,
-        "status": "Pending",
-        "created_at": created_at,
-        "updated_at": datetime.utcnow(),
+        "request_type": "icp",
     }
 
-    if draft_id:
-        request_doc["user_id"] = user_id
-        request_doc["_id"] = doc["_id"]
-        await replace_request(doc["_id"], request_doc)
-        request_id = str(doc["_id"])
-        logger.info("Updated draft %s → Pending", request_id)
-    else:
-        request_id = await insert_complete_lead_request(request_doc.copy(), user_id)
+    request_id = await _admit_request(request_doc, user_id, draft_id)
 
-    try:
-        await upsert_product_intake(request_id, body.product_intake.model_dump())
-    except Exception as exc:
-        logger.warning("product_intake upsert failed for request %s: %s", request_id, exc)
+    async with pipeline_handoff(request_id, user_id):
+        try:
+            await upsert_product_intake(request_id, body.product_intake.model_dump())
+        except Exception as exc:
+            logger.warning("product_intake upsert failed for request %s: %s", request_id, exc)
 
-    try:
-        await upsert_icp_profile(request_id, body.icp_dimensions.model_dump())
-    except Exception as exc:
-        logger.warning("icp_profile upsert failed for request %s: %s", request_id, exc)
+        try:
+            await upsert_icp_profile(request_id, body.icp_dimensions.model_dump())
+        except Exception as exc:
+            logger.warning("icp_profile upsert failed for request %s: %s", request_id, exc)
 
     return request_id
 
@@ -306,8 +311,6 @@ async def create_direct_companies_request(
     roles are stored on the request doc for provenance; the pipeline receives
     them directly via the launch endpoint.
     """
-    created_at = datetime.utcnow()
-
     title = (body.title or "").strip()
     if not title:
         first = body.companies[0].strip() if body.companies else "Companies"
@@ -325,20 +328,6 @@ async def create_direct_companies_request(
         "product_description": "",
         "input_companies": [c.strip() for c in body.companies if c and c.strip()],
         "target_roles": [r.strip() for r in body.target_roles if r and r.strip()],
-        "status": "Pending",
-        "created_at": created_at,
-        "updated_at": datetime.utcnow(),
     }
 
-    if draft_id:
-        doc = await get_request_by_id(draft_id, user_id)
-        if not doc:
-            raise HTTPException(status_code=404, detail="Draft request not found")
-        request_doc["created_at"] = doc.get("created_at", created_at)
-        request_doc["user_id"] = user_id
-        request_doc["_id"] = doc["_id"]
-        await replace_request(doc["_id"], request_doc)
-        logger.info("Updated draft %s → Pending (direct companies)", doc["_id"])
-        return str(doc["_id"])
-
-    return await insert_complete_lead_request(request_doc.copy(), user_id)
+    return await _admit_request(request_doc, user_id, draft_id)

@@ -1,7 +1,10 @@
 from datetime import datetime
 from typing import Optional
 
+from sqlalchemy import update
+
 from app.core.logger import logger
+from app.db import engine
 from app.db.models import TABLES, UserSession
 
 _sessions = TABLES["user_sessions"]
@@ -35,6 +38,20 @@ async def get_session_by_token_hash(token_hash: str) -> Optional[dict]:
     if session and session["expires_at"] and session["expires_at"] <= datetime.utcnow():
         return None
     return session
+
+
+async def rotate_session(user_id: str, old_hash: str, new_hash: str, expires_at: datetime) -> bool:
+    async with engine.session() as session, session.begin():
+        result = await session.execute(
+            update(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.token_hash == old_hash,
+                UserSession.expires_at > datetime.utcnow(),
+            )
+            .values(token_hash=new_hash, expires_at=expires_at)
+        )
+        return result.rowcount == 1
 
 
 async def purge_expired_sessions() -> int:
