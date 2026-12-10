@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | What is done, what remains, and the order to do it in |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 
 ---
 
@@ -33,6 +33,10 @@ The launch hardening includes single-use password resets, session revocation, ve
 | **Personal connections and introduction** | Account-owned encrypted Serper/AI credentials, direct adapters, primary/fast models, owner-scoped background work, six-stop introduction | Implemented for all six supported providers |
 | **Hardening** | Outbound address guards, response-size limits, active run caps, single-use resets and session revocation, versioned data encryption, mailbox connection checks, asynchronous invites, toasts and sticky dialog actions | Implemented |
 | **Release checks** | Chromium smoke tests, two-account sharing, core contrast checks, dependency audits, secret scanning, backup and readiness tooling | Implemented or configured in CI. Hosted rollout and live-service acceptance remain open |
+
+## Lead quality implementation
+
+The application has first-party evidence and required company filters, durable provider budgets, explicit bounded samples, actionable result summaries, selected-contact verification, current-permission CRM checks, independent watch scheduling, and a local post-erasure restore rehearsal. Live provider comparisons, real mailbox and CRM acceptance, and deployment on a target host remain release work.
 
 # 3. Open work
 

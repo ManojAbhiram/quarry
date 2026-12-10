@@ -69,6 +69,8 @@ async def get_request_status_doc(request_id: str, user_id) -> Optional[dict]:
     out = {"_id": doc["_id"], "status": doc.get("status")}
     if "queries" in doc:
         out["queries"] = doc["queries"]
+    if doc.get("result_summary") is not None:
+        out["result_summary"] = doc["result_summary"]
     return out
 
 
@@ -104,7 +106,8 @@ async def replace_request(request_id: str, doc: dict) -> Optional[dict]:
 # ── Functions moved from db/leads.py ─────────────────────────────────────────
 
 async def update_request_status(
-    request_id: str, status: str, time_taken: float | None = None, failure_reason: str | None = None
+    request_id: str, status: str, time_taken: float | None = None, failure_reason: str | None = None,
+    result_summary: dict | None = None,
 ) -> None:
     # failure_reason is only meaningful for Failed; any other status clears a previous one
     update_data = {
@@ -114,22 +117,33 @@ async def update_request_status(
     }
     if time_taken is not None:
         update_data["time_taken"] = time_taken
+    if result_summary is not None or status == "Pending":
+        update_data["result_summary"] = result_summary
     await _reqs.update(str(request_id), update_data)
     logger.info("Request %s -> status=%s (time_taken=%s)", request_id, status, time_taken)
 
 
-async def fail_pending_request(request_id: str, reason: str) -> None:
+async def fail_pending_request(request_id: str, reason: str, *, reason_code: str | None = None) -> None:
     """Mark an uncompleted request as failed without overwriting terminal results."""
     async with _engine.session() as session, session.begin():
-        await mark_pending_failed(session, request_id, reason)
+        await mark_pending_failed(session, request_id, reason, reason_code=reason_code)
 
 
-async def mark_pending_failed(session: AsyncSession, request_id: str, reason: str) -> None:
+async def mark_pending_failed(
+    session: AsyncSession, request_id: str, reason: str, *, reason_code: str | None = None,
+) -> None:
     row = await session.get(Request, request_id)
     if row is not None and row.status == "Pending":
         row.status = "Failed"
         row.updated_at = datetime.utcnow()
         row.data = {**(row.data or {}), "failure_reason": reason}
+        if reason_code:
+            data = row.data
+            requested = data.get("num_leads") or len(data.get("companies") or [])
+            row.data = {**data, "result_summary": {
+                "outcome": "failed", "requested": int(requested), "accepted": 0, "needs_review": 0,
+                "excluded": 0, "reason_codes": [reason_code],
+            }}
 
 
 async def fail_unqueued_run(request_id: str, user_id: str) -> None:

@@ -35,9 +35,13 @@ function InlineError({ children }) {
 }
 
 export default function NewRequest() {
+  const { id } = useParams()
+  return <RequestEditor key={id} requestId={id} />
+}
+
+function RequestEditor({ requestId }) {
   const navigate = useNavigate()
   const toast = useToast()
-  const { id: requestId } = useParams()
   const { refreshRequests, requests } = useLeads()
   const searchKey = useSearchKey()
 
@@ -78,6 +82,8 @@ export default function NewRequest() {
   const [errors, setErrors] = useState({})
   const [consistencyResult, setConsistencyResult] = useState(null)
   const userOverrodeStep = useRef(false)
+  const draftHydrated = useRef(false)
+  const editedDraft = useRef(false)
   const [launched, setLaunched] = useState(false)
 
   // Source tab state
@@ -125,7 +131,8 @@ export default function NewRequest() {
 
   // Load a saved draft before this editor has generated its own intake.
   useEffect(() => {
-    if (!currentRequest || generatedIntake?.requestId === requestId) return
+    if (!currentRequest || draftHydrated.current || editedDraft.current || generatedIntake?.requestId === requestId) return
+    draftHydrated.current = true
     if (currentRequest.title) {
       const name = currentRequest.title.endsWith(' Lead Request') ? currentRequest.title.slice(0, -13) : currentRequest.title
       setProductName((prev) => prev || name)
@@ -190,6 +197,9 @@ export default function NewRequest() {
     ? generatedIntake.payload
     : currentRequest?.product_intake
   const buildReviewedIntake = () => ({ ...buildIntake(), ...reviewedIntake, num_leads: leadsValid ? leadsCount : 10 })
+  const validSearchLocale = ['search_country', 'search_language'].every((field) => (
+    !icpDimensions[field] || /^[a-z]{2}$/i.test(icpDimensions[field])
+  ))
 
   const handleSaveDraft = async () => {
     if (!requestId || saving) return
@@ -379,7 +389,7 @@ export default function NewRequest() {
   return (
     <div className="flex h-full bg-app">
       <div className="flex min-w-0 flex-1 flex-col">
-        <main ref={mainRef} className="flex-1 overflow-y-auto">
+        <main ref={mainRef} className="flex-1 overflow-y-auto" onChangeCapture={() => { editedDraft.current = true }}>
           <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-8">
             {launched ? (
               <div className="card flex flex-col items-center px-6 py-14 text-center shadow-lift">
@@ -536,9 +546,32 @@ export default function NewRequest() {
                   </div>
                 )}
 
+                <fieldset className="grid gap-3 rounded-lg border border-line p-4 sm:grid-cols-2">
+                  <legend className="px-1 text-sm font-semibold text-ink">Required company criteria</legend>
+                  <p className="text-sm text-muted sm:col-span-2">Leave a field empty to treat that criterion as a preference.</p>
+                  {[
+                    ['required_location', 'Required company location'],
+                    ['required_industry', 'Required company industry'],
+                  ].map(([key, label]) => (
+                    <Field key={key} label={label} value={icpDimensions[key] || ''} maxLength={160}
+                      onChange={(event) => setIcpDimensions({ ...icpDimensions, [key]: event.target.value })}
+                      onBlur={() => autoSaveIcp(icpDimensions)} />
+                  ))}
+                  {[
+                    ['search_country', 'Search country code', 'For example, IN or GB'],
+                    ['search_language', 'Search language code', 'For example, en or hi'],
+                  ].map(([key, label, hint]) => (
+                    <Field key={key} label={label} hint={hint} value={icpDimensions[key] || ''} maxLength={2}
+                      onChange={(event) => setIcpDimensions({ ...icpDimensions, [key]: event.target.value || null })}
+                      onBlur={() => { if (validSearchLocale) autoSaveIcp(icpDimensions) }} />
+                  ))}
+                  {!validSearchLocale && <p role="alert" className="text-sm text-bad sm:col-span-2">Enter two letters for each search code you use.</p>}
+                </fieldset>
+
                 <LaunchCostPanel
                   numLeads={leadsValid ? leadsCount : 10}
                   icpDimensions={icpDimensions}
+                  sampleDisabled={!validSearchLocale}
                   buildPayload={() => ({ product_intake: buildReviewedIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 })}
                 />
 
@@ -604,7 +637,7 @@ export default function NewRequest() {
                   {!loading && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
                 </Button>
               ) : (
-                <Button id="launch-request-btn" loading={submitting} disabled={busy && !submitting} onClick={handleLockAndLaunch}>
+                <Button id="launch-request-btn" loading={submitting} disabled={!validSearchLocale || (busy && !submitting)} onClick={handleLockAndLaunch}>
                   {submitting ? 'Launching…' : 'Find matching companies'}
                   {!submitting && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
                 </Button>

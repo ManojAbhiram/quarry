@@ -31,6 +31,8 @@ class Person:
 class Found:
     email: str
     confidence: float = 0.0
+    address_type: str = 'unconfirmed'
+    source_url: str | None = None
 
 
 class HttpClient(Protocol):
@@ -86,13 +88,16 @@ class HunterProvider:
     name, needs_key = "hunter", True
 
     async def find_email(self, person: Person, api_key: str) -> Found | None:
-        if not (person.domain and person.first):
+        if not (person.domain and person.first and person.last):
             return None
         status, data = await ports.http.get_json("https://api.hunter.io/v2/email-finder", {
             "domain": person.domain, "first_name": person.first, "last_name": person.last, "api_key": api_key})
         d = data.get("data") or {}
         if status == 200 and d.get("email"):
-            return Found(d["email"], float(d.get("score") or 0) / 100)
+            source_url = next((source.get('uri') for source in d.get('sources') or []
+                               if isinstance(source, dict) and isinstance(source.get('uri'), str)
+                               and source['uri'].startswith(('https://', 'http://'))), None)
+            return Found(d['email'], float(d.get('score') or 0) / 100, 'work', source_url)
         if status in (401, 403, 429):
             raise RuntimeError(f"hunter HTTP {status}")
         return None
@@ -133,9 +138,10 @@ class PdlProvider:
         status, data = await ports.http.get_json("https://api.peopledatalabs.com/v5/person/enrich", params,
                                                  {"X-Api-Key": api_key})
         d = data.get("data") or {}
-        email = d.get("work_email") or next((e.get("address") for e in d.get("emails") or [] if e.get("address")), None)
+        work_email = d.get('work_email')
+        email = work_email or next((e.get("address") for e in d.get("emails") or [] if e.get("address")), None)
         if status == 200 and email:
-            return Found(email, float(data.get("likelihood") or 0) / 10)
+            return Found(email, float(data.get('likelihood') or 0) / 10, 'work' if work_email else 'unconfirmed')
         if status in (401, 402, 403, 429):
             raise RuntimeError(f"pdl HTTP {status}")
         return None

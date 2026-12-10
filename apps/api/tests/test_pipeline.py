@@ -26,13 +26,10 @@ def _mock_pipeline(monkeypatch, extracted, *, queries=("q1", "q2"), serper=None)
         return list(queries)
 
     async def fetch(qs):
-        return (serper if serper is not None else [{"url": "https://acme.test", "title": "Acme"}]), None
+        return (serper if serper is not None else [{"url": "https://acme.test", "title": "Acme"}]), []
 
     async def classify(results):
-        return list(results), []
-
-    async def dedup(batch):
-        return batch
+        return list(results), [], []
 
     async def scrape(batch, ctx, rid, uid):
         return [dict(x) for x in extracted]
@@ -44,7 +41,6 @@ def _mock_pipeline(monkeypatch, extracted, *, queries=("q1", "q2"), serper=None)
     monkeypatch.setattr(svc, "_generate_and_store_queries", gen)
     monkeypatch.setattr(svc, "_fetch_all_serper_results", fetch)
     monkeypatch.setattr(svc, "process_serper_results_batch", classify)
-    monkeypatch.setattr(svc, "_dedup_against_companies", dedup)
     monkeypatch.setattr(svc, "_scrape_and_extract", scrape)
     monkeypatch.setattr(svc, "_enrich_leads_with_decision_makers", passthrough)
     monkeypatch.setattr(svc, "_attach_tech_stacks_to_leads", passthrough)
@@ -107,10 +103,158 @@ async def test_no_queries_fails_the_request_with_reason(request_row, monkeypatch
     assert req["status"] == "Failed" and "search queries" in req["failure_reason"]
 
 
-async def test_no_serper_results_fails_the_request(request_row, monkeypatch):
+async def test_successful_empty_search_completes_with_no_matches(request_row, monkeypatch):
     _mock_pipeline(monkeypatch, [], serper=[])
     assert await svc.run_lead_pipeline(request_row, {"user_id": "u1"}) == []
-    assert (await _status(request_row))["status"] == "Failed"
+    req = await _status(request_row)
+    assert req["status"] == "Completed"
+    assert req["result_summary"]["outcome"] == "empty"
+    assert req["result_summary"]["reason_codes"] == ["no_qualified_companies"]
+
+
+async def test_classifier_rate_limit_is_a_failed_run(request_row, monkeypatch):
+    from app.services import llm
+    from app.services.ai_providers import ProviderError
+
+    _mock_pipeline(monkeypatch, [])
+    monkeypatch.setattr(svc, "process_serper_results_batch", llm.process_serper_results_batch)
+
+    async def rate_limit(*args, **kwargs):
+        raise ProviderError("rate_limited")
+
+    monkeypatch.setattr(llm, "complete", rate_limit)
+    assert await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 2}) == []
+    req = await _status(request_row)
+    assert req["status"] == "Failed"
+    assert req["result_summary"] == {
+        "outcome": "failed", "requested": 2, "accepted": 0, "needs_review": 0, "excluded": 0,
+        "reason_codes": ["provider_rate_limited"],
+    }
+
+
+async def test_partial_run_persists_lead_and_search_failure(request_row, monkeypatch):
+    import httpx
+
+    fetch_all = svc._fetch_all_serper_results
+    _mock_pipeline(monkeypatch, [{"company_name": "Acme", "website": "https://acme.test", "match_score": 82}])
+    monkeypatch.setattr(svc, "_fetch_all_serper_results", fetch_all)
+
+    async def search(query):
+        if query == "q1":
+            return {"organic": [{"link": "https://acme.test", "title": "Acme"}]}
+        req = httpx.Request("POST", "https://search.test")
+        raise httpx.HTTPStatusError("fixture", request=req, response=httpx.Response(429, request=req))
+
+    monkeypatch.setattr(svc, "fetch_leads_from_serper", search)
+    await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 3})
+    assert len(await TABLES["leads"].find()) == 1
+    req = await _status(request_row)
+    assert req["status"] == "Completed"
+    summary = req["result_summary"]
+    assert summary["outcome"] == "partial" and summary["accepted"] == 1
+    assert "provider_rate_limited" in summary["reason_codes"]
+    first = await svc.get_request_status_summary(request_row, "u1")
+    second = await svc.get_request_status_summary(request_row, "u1")
+    assert first["result_summary"] == second["result_summary"] == summary
+
+
+async def test_budget_stop_preserves_a_company_saved_before_a_worker_restart(request_row, monkeypatch):
+    from app import usage
+
+    await svc.save_enriched_leads_to_db(request_row, "u1", [{
+        "company_name": "Acme", "source_url": "https://acme.test", "match_score": 82,
+        "qualification_status": "accepted",
+    }])
+    _mock_pipeline(monkeypatch, [])
+
+    async def exhausted(*_args):
+        raise usage.BudgetExceeded("No more calls")
+
+    monkeypatch.setattr(svc, "_generate_and_store_queries", exhausted)
+    await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 2})
+    req = await _status(request_row)
+    assert req["status"] == "Completed"
+    assert req["result_summary"]["outcome"] == "partial"
+    assert req["result_summary"]["accepted"] == 1
+    assert req["result_summary"]["reason_codes"] == ["budget_exhausted"]
+
+
+@pytest.mark.parametrize("location, expected", [("London, UK", "excluded"), (None, "needs_review")])
+async def test_required_location_filters_before_people(request_row, monkeypatch, location, expected):
+    lead = {"company_name": "Acme", "website": "https://acme.test", "location": location, "match_score": 82,
+            "provenance": {"location": {"evidence_status": "observed"}} if location else {}}
+    _mock_pipeline(monkeypatch, [lead])
+
+    async def no_contacts(items, *_args):
+        assert items == []
+        return items
+
+    monkeypatch.setattr(svc, "_enrich_leads_with_decision_makers", no_contacts)
+    await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 1,
+                                            "icp_dimensions": {"required_location": "Canada"}})
+    summary = (await _status(request_row))["result_summary"]
+    assert summary[expected] == 1 and summary["accepted"] == 0
+
+
+async def test_company_extraction_grounds_claims_and_redacts_contact_markers(monkeypatch):
+    from app.services import llm
+
+    async def model(**kwargs):
+        assert "quarry-private@example.test" not in kwargs["user_prompt"]
+        return {"company_name": "Acme Robotics", "employee_size_estimate": "100-200", "match_score": 83,
+                "evidence": {"company_name": {"page": 0, "excerpt": "Acme Robotics builds industrial robots."},
+                             "employee_size_estimate": {"page": 0, "excerpt": "Acme Robotics builds industrial robots."}}}
+
+    monkeypatch.setattr(llm, "_llm_json_completion", model)
+    text = "Acme Robotics builds industrial robots.\nContact quarry-private@example.test"
+    rows = await llm.extract_leads_from_pages([{"url": "https://acme.test", "text": text,
+        "evidence_pages": [{"url": "https://acme.test/about", "text": text, "structured": {}}]}], {})
+    assert rows[0]["company_name"] == "Acme Robotics"
+    assert not rows[0].get("employee_size_estimate")
+    evidence = rows[0]["provenance"]["company_name"]
+    assert evidence["source_url"] == "https://acme.test/about"
+    assert evidence["evidence_status"] == "observed"
+
+
+async def test_malformed_ai_output_does_not_log_response_text(monkeypatch, caplog):
+    from app.services import llm
+
+    async def complete(*args, **kwargs):
+        return "```json\n{quarry-secret-marker}\n```"
+
+    monkeypatch.setattr(llm, "complete", complete)
+    with pytest.raises(llm.LLMCompletionError):
+        await llm._llm_json_completion(model="fast", system_prompt="system", user_prompt="prompt", raise_on_error=True)
+    assert "quarry-secret-marker" not in caplog.text
+
+
+@pytest.mark.parametrize("model_id, structured", [("gpt-4o-mini", True), ("o3", False)])
+async def test_provider_request_uses_reviewed_capabilities_and_validates_output(monkeypatch, model_id, structured):
+    import json
+
+    import httpx
+
+    from app.services import ai_providers, llm
+
+    async def handler(request):
+        body = json.loads(request.content)
+        if structured:
+            fmt = body["response_format"]
+            assert fmt["json_schema"]["schema"]["required"] == ["results"]
+            assert fmt["json_schema"]["strict"] is True
+        else:
+            assert "temperature" not in body and "response_format" not in body
+            assert body["max_completion_tokens"] > 0
+        return httpx.Response(200, json={"choices": [{"message": {"content":
+            '{"results": [{"id": 0, "site_type": "invalid"}]}'}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        async def complete(*args, **kwargs):
+            return await ai_providers.generate("openai", "fixture-key", model_id, *args[1:], client=client, **kwargs)
+
+        monkeypatch.setattr(llm, "complete", complete)
+        _, _, reasons = await llm.process_serper_results_batch([{"url": "https://acme.test"}])
+        assert reasons == ["invalid_model_output"]
 
 
 async def test_pipeline_excludes_papers_and_weak_company_matches(request_row, monkeypatch):

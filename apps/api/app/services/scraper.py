@@ -168,7 +168,7 @@ async def _wait_for_domain(url: str) -> None:
 # Structured data extractors
 # ---------------------------------------------------------------------------
 
-def _extract_json_ld(soup: BeautifulSoup) -> dict:
+def _extract_json_ld(soup: BeautifulSoup, *, organizations_only: bool = False) -> dict:
     """
     Parse JSON-LD schema.org blocks — highest fidelity structured data.
     Skips Place/Event/Product types that contaminate company data.
@@ -179,6 +179,8 @@ def _extract_json_ld(soup: BeautifulSoup) -> dict:
         "Organization", "LocalBusiness", "Corporation", "NGO",
         "GovernmentOrganization", "WebSite", "Person",
     }
+    if organizations_only:
+        TARGET_TYPES -= {"WebSite", "Person"}
     # Types we explicitly ignore to avoid contamination from map embeds etc.
     SKIP_TYPES = {
         "Place", "GeoCoordinates", "Event", "Product", "Service",
@@ -193,6 +195,8 @@ def _extract_json_ld(soup: BeautifulSoup) -> dict:
             for item in items:
                 if not isinstance(item, dict):
                     continue
+                if isinstance(item.get("@graph"), list):
+                    items.extend(item["@graph"])
                 schema_type = str(item.get("@type", ""))
 
                 # Skip explicitly bad types
@@ -203,7 +207,7 @@ def _extract_json_ld(soup: BeautifulSoup) -> dict:
                 if not any(t in schema_type for t in TARGET_TYPES):
                     continue
 
-                result.setdefault("company_name", item.get("name"))
+                result.setdefault("company_name", item.get("legalName") or item.get("name"))
 
                 # Only use description if it's substantive
                 desc = item.get("description", "")
@@ -442,19 +446,16 @@ def _clean_html(html: str) -> tuple[str, dict]:
             email = match.group(0)
             if _is_valid_contact_email(email):
                 structured["contact_email"] = email
-                logger.debug("Email found in full page text: %s", email)
                 break
 
     if "contact_phone" not in structured:
         m = _PHONE_RE_INDIAN.search(full_text_for_regex)
         if m:
             structured["contact_phone"] = m.group(0).strip()
-            logger.debug("Indian phone found in full page text: %s", structured["contact_phone"])
         else:
             m = _PHONE_RE_INTL.search(full_text_for_regex)
             if m:
                 structured["contact_phone"] = m.group(0).strip()
-                logger.debug("Intl phone found in full page text: %s", structured["contact_phone"])
 
     # Strip noise tags for text extraction
     for tag in soup(_STRIP_TAGS):
@@ -550,7 +551,7 @@ async def _fetch_with_playwright(url: str) -> str:
 # Async scraper — main pipeline entry point
 # ---------------------------------------------------------------------------
 
-async def _fetch_html(client: httpx.AsyncClient, url: str, timeout: int) -> str:
+async def _fetch_html(client: httpx.AsyncClient, url: str, timeout: int) -> tuple[str, str]:
     max_bytes = settings.MAX_SCRAPE_RESPONSE_BYTES
     request = client.build_request("GET", url, timeout=timeout, headers={"Accept-Encoding": "identity"})
     for _ in range(client.max_redirects + 1):
@@ -562,20 +563,22 @@ async def _fetch_html(client: httpx.AsyncClient, url: str, timeout: int) -> str:
             response.raise_for_status()
             content_type = response.headers.get("content-type", "")
             if content_type and not any(t in content_type for t in ("text/html", "text/plain", "application/xhtml")):
-                return ""
+                return "", str(response.url)
             check_response_size(response.headers, max_bytes)
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(body) + len(chunk) > max_bytes:
                     raise UnsafeResponseError(f"response exceeds {max_bytes} bytes")
                 body.extend(chunk)
-            return body.decode(response.charset_encoding or "utf-8", errors="replace")
+            return body.decode(response.charset_encoding or "utf-8", errors="replace"), str(response.url)
         finally:
             await response.aclose()
     raise UnsafeResponseError("too many redirects")
 
 
-async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -> tuple[str, dict]:
+async def scrape_url_with_discovery(
+    url: str, *, homepage_first: bool = False, evidence: bool = False,
+) -> tuple[str, dict]:
     """
     Fetch homepage + discovered sub-pages, return combined text and structured data.
 
@@ -586,22 +589,23 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
     homepage_structured: dict = {}
     subpage_results: list[tuple[str, str, dict]] = []  # (label, text, structured)
     all_structured: dict = {}
+    evidence_pages: list[dict] = []
 
     async def _fetch_with_retry(
         client: httpx.AsyncClient, fetch_url: str, retries: int = 1, timeout: int = 8
-    ) -> str:
+    ) -> tuple[str, str]:
         for attempt in range(retries + 1):
             try:
                 await _wait_for_domain(fetch_url)
                 return await _fetch_html(client, fetch_url, timeout)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code in (403, 404, 410, 429, 500, 502, 503, 504):
-                    return ""
+                    return "", fetch_url
                 if attempt < retries:
                     await asyncio.sleep(2 ** attempt)
             except (UnsafeURLError, UnsafeResponseError) as exc:
                 logger.warning("Skipped scrape of %s: %s", fetch_url, exc)
-                return ""
+                return "", fetch_url
             except httpx.TimeoutException:
                 logger.debug("Timeout on %s (attempt %d/%d)", fetch_url, attempt + 1, retries + 1)
                 if attempt < retries:
@@ -611,7 +615,7 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
                     await asyncio.sleep(2 ** attempt)
                 else:
                     logger.warning("Failed after %d retries — %s: %s", retries, fetch_url, exc)
-        return ""
+        return "", fetch_url
 
     async with GuardedAsyncClient(
         headers=HEADERS,
@@ -619,12 +623,12 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
     ) as client:
 
         # ── Homepage ──────────────────────────────────────────────────────────
-        homepage_html = await _fetch_with_retry(client, url, retries=1, timeout=8)
+        homepage_html, homepage_url = await _fetch_with_retry(client, url, retries=1, timeout=8)
         if not homepage_html:
             return "", {}
 
         # Playwright fallback for JS-heavy pages
-        if ENABLE_PLAYWRIGHT and len(homepage_html.strip()) < 1500:
+        if not evidence and ENABLE_PLAYWRIGHT and len(homepage_html.strip()) < 1500:
             rendered = await _fetch_with_playwright(url)
             if len(rendered) > len(homepage_html):
                 homepage_html = rendered
@@ -635,10 +639,25 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
                      url, len(homepage_text), len(homepage_structured))
 
         # ── Sub-pages (now sorted by relevance score) ─────────────────
-        subpages = _discover_subpages(homepage_html, url, max_pages=3)
+        subpages = _discover_subpages(homepage_html, homepage_url, max_pages=2 if evidence else 3)
+
+        def record_evidence(page_url: str, html: str, text: str) -> None:
+            if not evidence:
+                return
+            soup = BeautifulSoup(html, "html.parser")
+            structured = _extract_json_ld(soup, organizations_only=True)
+            mailto = _extract_mailto_tel(soup).get("contact_email")
+            entry = {}
+            if structured.get("company_name"):
+                entry["company_name"] = structured["company_name"]
+            if mailto:
+                entry["contact_email"] = mailto
+            evidence_pages.append({"url": page_url, "text": text, "structured": entry})
+
+        record_evidence(homepage_url, homepage_html, homepage_text)
 
         async def _fetch_sub(sub_url: str) -> tuple[str, str, dict]:
-            html = await _fetch_with_retry(client, sub_url, retries=0, timeout=6)
+            html, final_url = await _fetch_with_retry(client, sub_url, retries=0, timeout=6)
             if not html:
                 return sub_url, "", {}
             text, structured = _clean_html(html)
@@ -647,7 +666,8 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
                 if v and k not in all_structured:
                     all_structured[k] = v
             logger.debug("Sub-page %s -> %d chars, %d new fields", sub_url, len(text), len(structured))
-            return sub_url, text, structured
+            record_evidence(final_url, html, text)
+            return final_url, text, structured
 
         sub_results = await asyncio.gather(*(_fetch_sub(u) for u in subpages))
         subpage_results = list(sub_results)
@@ -679,6 +699,8 @@ async def scrape_url_with_discovery(url: str, *, homepage_first: bool = False) -
         texts.append(homepage)
 
     combined = "\n\n".join(texts)
+    if evidence:
+        all_structured["evidence_pages"] = evidence_pages
     return combined[: settings.MAX_SCRAPE_TEXT_CHARS], all_structured
 
 

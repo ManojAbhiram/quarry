@@ -7,7 +7,7 @@
 | **Product** | Quarry, AI-assisted B2B lead generation |
 | **Document** | Product Requirements Document (PRD) |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 | **Status** | Core capabilities implemented; provider setup limitations and launch requirements remain |
 | **Owner** | Manoj Abhiram |
 
@@ -32,6 +32,10 @@ a cost estimate before any spend, and a compliance layer built in from the start
 tells you how sure it is about each email and where each fact came from, and lets you send to them from your own
 mailbox or hand them to your CRM, without surprise bills and without leaving a trail of personal data you cannot
 delete."
+
+## Lead quality and run outcomes
+
+Discovery separates qualified companies, records needing review, and excluded candidates. Required location and industry are evaluated against available first-party evidence before contact discovery. A result explains whether the run reached the target, stopped with partial results, found no matches, or failed at an essential provider stage. Users can run a bounded sample to check their configured providers.
 
 # 2. Problem and opportunity
 

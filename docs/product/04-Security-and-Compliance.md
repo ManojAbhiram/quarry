@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | Threat model, security controls, privacy design and compliance posture |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 | **Status** | Describes implemented controls and known limits; live-service and external security validation remain outstanding. The legal analysis is **not legal advice**; it summarizes research notes and must be reviewed by counsel before a hosted launch |
 
 ---
@@ -159,6 +159,10 @@ For hosted use, inject the signing secret and versioned Fernet keys from a secre
 | **Regional handling** | Region flag per lead (EU, UK, CA, IN) with a note, inferred from country, location text or domain suffix |
 | **Accountability** | Append-only audit log, visible in the Compliance page |
 | **Data minimization** | Research results are saved for user review; provider keys are returned only in masked form and sent only to their designated provider for requested operations |
+
+## Evidence, delivery permissions, and contact data
+
+Model diagnostics use safe failure categories in place of raw response previews. Company evidence is scoped to the source that supports each field. Person erasure clears source excerpts that contain the matching address. Configurable webhook delivery uses the guarded transport. CRM workers recheck current workspace and list access at execution time and apply suppression to the current contents. A queued transfer can therefore stop after access is revoked.
 
 # 9. Legal and regulatory map
 

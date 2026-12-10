@@ -74,30 +74,35 @@ def include_routers(app: FastAPI, prefix: str) -> None:
         app.include_router(r, prefix=prefix)
 
 
-# --------------------------------------------------------------- fallback scheduler (only when Phase 1 jobs are absent)
 _task: asyncio.Task | None = None
 
 
-async def _loop() -> None:
-    last = {"poll": 0.0, "slow": 0.0}
-    interval = max(5, p3_settings.scheduler_interval_seconds)
+async def _tick(kind: str, run) -> None:
+    try:
+        await run()
+    except Exception as exc:  # noqa: BLE001 - continue the periodic loop after a failed tick
+        logger.warning("Phase 3 %s tick failed (%s)", kind, type(exc).__name__)
+
+
+async def _research() -> None:
+    await _tick("signals.scan", _signals)
+    await _tick("searches.run", _searches)
+
+
+async def _periodic(kind: str, interval: float, run) -> None:
     while True:
-        try:
-            now = time.monotonic()
-            await _send_due()
-            await _deliver()
-            if now - last["poll"] >= 300:
-                last["poll"] = now
-                await _poll()
-            if now - last["slow"] >= 6 * 3600:
-                last["slow"] = now
-                await _signals()
-                await _searches()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.exception("Phase 3 scheduler tick failed")
-        await asyncio.sleep(interval)
+        started = time.monotonic()
+        await _tick(kind, run)
+        await asyncio.sleep(max(0, interval - (time.monotonic() - started)))
+
+
+async def _loop() -> None:
+    interval = max(5, p3_settings.scheduler_interval_seconds)
+    async with asyncio.TaskGroup() as ticks:
+        ticks.create_task(_periodic("outreach.send_due", interval, _send_due), name="p3-send")
+        ticks.create_task(_periodic("webhooks.deliver", interval, _deliver), name="p3-delivery")
+        ticks.create_task(_periodic("outreach.poll_replies", 300, _poll), name="p3-inbound")
+        ticks.create_task(_periodic("watch", 6 * 3600, _research), name="p3-watch")
 
 
 def start_background() -> None:
@@ -105,7 +110,7 @@ def start_background() -> None:
     global _task
     register_handlers()
     # The durable job queue has no recurring-job support, so this in-process loop always drives the periodic handlers.
-    if not p3_settings.scheduler_enabled:
+    if not p3_settings.scheduler_enabled or (_task is not None and not _task.done()):
         return
     _task = asyncio.create_task(_loop(), name="p3-scheduler")
     logger.info("Phase 3 fallback scheduler started at %s", datetime.utcnow().isoformat())

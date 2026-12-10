@@ -9,7 +9,9 @@ from app.crm.base import CrmConnector, CrmError
 from app.crm.hubspot import HubSpotConnector
 from app.crm.mapping import DEFAULT_MAPPING, build_company, build_contacts, lead_domain, validate_mapping
 from app.db.growth_models import CrmSync
+from app.db.lead_lists import _attach_lead_ids
 from app.db.models import TABLES
+from app.teams import store as teams
 
 PROVIDERS = ("hubspot",)
 
@@ -98,6 +100,16 @@ async def _record(conn_id: str, lead_id: str, fields: dict, attempts: int) -> No
 IN_PROGRESS = ("queued", "syncing")
 
 
+async def readable_list(user_id: str, org_id: str | None, list_id: str) -> dict | None:
+    """Read a list the actor owns or that is shared into their active organization."""
+    doc = await TABLES["lead_lists"].get(_id=list_id)
+    if not doc:
+        return None
+    if doc.get("user_id") != user_id and not (org_id and await teams.is_shared_with_org(org_id, "list", list_id)):
+        return None
+    return (await _attach_lead_ids([doc]))[0]
+
+
 async def mark_queued(conn_id: str, lead_ids: list[str], *, only_failed: bool = False) -> None:
     """Show leads as waiting for a background push. With only_failed, already-synced leads keep their status."""
     existing = await sync_rows(conn_id, lead_ids)
@@ -110,7 +122,7 @@ async def mark_queued(conn_id: str, lead_ids: list[str], *, only_failed: bool = 
 
 async def fail_unfinished(conn_id: Optional[str], lead_ids: list[str], message: str) -> None:
     """Turn any lead still queued/syncing into a retryable failure (a push that died or skipped it)."""
-    if not conn_id:
+    if not conn_id or not lead_ids:
         return
     for lid, row in (await sync_rows(conn_id, lead_ids)).items():
         if row.get("status") in IN_PROGRESS:

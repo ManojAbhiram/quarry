@@ -41,7 +41,7 @@ def _dump(body: SearchIn) -> dict:
 @router.get("/searches")
 async def list_searches(user: dict = Depends(get_current_user)):
     rows = await _searches.find(_searches.model.user_id == _uid(user), order_by=_searches.model.id)
-    return {"searches": [searches.public(r) for r in rows]}
+    return {"searches": [await searches.public(r) for r in rows]}
 
 
 @router.post("/searches", status_code=201)
@@ -85,8 +85,9 @@ def _ser(ev: dict) -> dict:
 @router.get("/signals")
 async def list_signals(domain: Optional[str] = None, kind: Optional[str] = None, days: int = Query(60, ge=1, le=365),
                        user: dict = Depends(get_current_user)):
-    rows = await signals.recent_signals(_uid(user), domain, kind, days)
-    return {"signals": [_ser(r) for r in rows]}
+    user_id = _uid(user)
+    rows = await signals.recent_signals(user_id, domain, kind, days)
+    return {"signals": [_ser(r) for r in rows], "scan": await signals.scan_status(user_id)}
 
 
 @router.get("/leads/{lead_id}/signals")

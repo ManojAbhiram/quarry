@@ -11,6 +11,7 @@ export const outreachApi = {
   deleteMailbox: (id) => api.delete(`/outreach/mailboxes/${e(id)}`),
   resumeMailbox: (id) => api.post(`/outreach/mailboxes/${e(id)}/resume`),
   preflight: (id) => api.post(`/outreach/mailboxes/${e(id)}/preflight`),
+  pollMailbox: (id) => api.post(`/outreach/mailboxes/${e(id)}/poll`),
   sequences: () => api.get('/outreach/sequences'),
   createSequence: (d) => api.post('/outreach/sequences', d),
   updateSequence: (id, d) => api.put(`/outreach/sequences/${e(id)}`, d),
@@ -19,6 +20,7 @@ export const outreachApi = {
   start: (id) => api.post(`/outreach/sequences/${e(id)}/start`),
   pause: (id) => api.post(`/outreach/sequences/${e(id)}/pause`),
   stats: (id) => api.get(`/outreach/sequences/${e(id)}/stats`),
+  enrollmentCandidates: (id, listId) => api.post(`/outreach/sequences/${e(id)}/enrollment-candidates`, { list_id: listId }),
   enroll: (id, d) => api.post(`/outreach/sequences/${e(id)}/enroll`, d),
 }
 
@@ -48,4 +50,6 @@ export const enrichApi = {
   keys: () => api.get('/enrichment/keys'),
   setKey: (provider, key) => api.put(`/enrichment/keys/${e(provider)}`, { key }),
   deleteKey: (provider) => api.delete(`/enrichment/keys/${e(provider)}`),
+  findWorkEmail: (leadId, contactId) => api.post(`/enrichment/leads/${e(leadId)}/waterfall`, { decision_maker_id: contactId }),
+  verifyContactEmail: (contactId) => api.post(`/verification/decision-makers/${e(contactId)}/verify`),
 }

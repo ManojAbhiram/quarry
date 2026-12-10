@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta
@@ -15,7 +16,8 @@ import httpx
 from app.compliance.exports import lead_is_suppressed, matcher_for
 from app.core.logger import logger
 from app.core.security_crypto import decrypt_secret, encrypt_secret
-from app.core.url_guard import UnsafeURLError, check_url
+from app.core.url_guard import GuardedAsyncClient, UnsafeURLError, check_url
+from app.db import engine
 from app.db.models import TABLES
 from app.outreach import deps
 
@@ -26,6 +28,8 @@ EVENTS = ("outreach.reply", "outreach.bounce", "outreach.unsubscribe", "signal.d
           "leads.export", "webhook.test")
 BACKOFF_MINUTES = (1, 5, 30, 120, 720)  # after attempt 1..5; a sixth failure gives up
 MAX_ATTEMPTS = len(BACKOFF_MINUTES) + 1
+_SAFE_DELIVERY_ERRORS = {"webhook removed or disabled", "Destination blocked by URL guard", "Destination timed out",
+                         "Could not reach destination"}
 
 
 class HttpPoster(Protocol):
@@ -34,8 +38,7 @@ class HttpPoster(Protocol):
 
 class RealPoster:
     async def post(self, url: str, body: bytes, headers: dict[str, str]) -> int:
-        await asyncio.to_thread(check_url, url)  # SSRF guard at send time (DNS may have changed since creation)
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with GuardedAsyncClient(timeout=10, follow_redirects=False) as client:
             return (await client.post(url, content=body, headers=headers)).status_code
 
 
@@ -44,6 +47,7 @@ class _Ports:
 
 
 ports = _Ports()
+_delivery_lock = asyncio.Lock()
 
 
 def sign(secret: str, timestamp: int, body: bytes) -> str:
@@ -76,6 +80,12 @@ def public(hook: dict) -> dict:
     return {k: (v.isoformat() + "Z" if isinstance(v, datetime) else v) for k, v in hook.items() if k != "secret_enc"}
 
 
+def delivery_error(message: str | None) -> str | None:
+    if not message or message in _SAFE_DELIVERY_ERRORS or re.fullmatch(r"HTTP [1-5][0-9]{2}", message):
+        return message
+    return "Could not reach destination"
+
+
 async def create_webhook(user_id: str, url: str, events: list[str], validate: bool = True) -> tuple[dict, str]:
     if validate:
         validate_url(url)
@@ -91,23 +101,39 @@ async def create_webhook(user_id: str, url: str, events: list[str], validate: bo
 
 async def emit(owner_id: str, event: str, data: dict, only_webhook_id: str | None = None) -> int:
     """Queue a delivery for every matching active webhook (or just one). Returns how many were queued."""
-    queued = 0
+    return len(await queue_deliveries(owner_id, event, data, only_webhook_id))
+
+
+async def queue_deliveries(owner_id: str, event: str, data: dict, only_webhook_id: str | None = None) -> list[str]:
+    hooks = []
     for hook in await _hooks.find(_hooks.model.user_id == owner_id):
         if only_webhook_id and hook["_id"] != only_webhook_id:
             continue
-        if not hook.get("active", True) or not ("*" in hook["events"] or event in hook["events"]):
-            continue
-        await _deliveries.insert({
-            "webhook_id": hook["_id"], "status": "pending", "next_attempt_at": datetime.utcnow(), "event": event,
-            "event_id": str(uuid.uuid4()), "payload": data, "attempts": 0, "created_at": datetime.utcnow(),
-        })
-        queued += 1
-    if queued:
+        if hook.get("active", True) and ("*" in hook["events"] or event in hook["events"]):
+            hooks.append(hook["_id"])
+    if not hooks:
+        return []
+    queued = []
+    now = datetime.utcnow()
+    async with engine.session() as session, session.begin():
+        for hook_id in hooks:
+            queued.append(await _deliveries.insert({
+                "webhook_id": hook_id, "status": "pending", "next_attempt_at": now, "event": event,
+                "event_id": str(uuid.uuid4()), "payload": data, "attempts": 0, "created_at": now,
+            }, session=session))
+    try:
         await deps.enqueue("webhooks.deliver", {}, owner_id=owner_id)
+    except Exception as exc:  # noqa: BLE001 - the scheduled tick can still recover committed rows
+        logger.warning("Webhook delivery job could not be queued (%s)", type(exc).__name__)
     return queued
 
 
 async def deliver_pending(now: datetime | None = None, limit: int = 100) -> dict:
+    async with _delivery_lock:
+        return await _deliver_pending(now, limit)
+
+
+async def _deliver_pending(now: datetime | None, limit: int) -> dict:
     now = now or datetime.utcnow()
     out = {"delivered": 0, "retrying": 0, "failed": 0}
     rows = await _deliveries.find(_deliveries.model.status == "pending", _deliveries.model.next_attempt_at <= now,
@@ -140,12 +166,16 @@ async def deliver_pending(now: datetime | None = None, limit: int = 100) -> dict
             status = await ports.poster.post(hook["url"], body, headers)
             if 200 <= status < 300:
                 await _deliveries.update(d["_id"], {"status": "delivered", "attempts": attempts, "delivered_at": now,
-                                                    "last_status": status})
+                                                    "last_status": status, "last_error": None})
                 out["delivered"] += 1
                 continue
             error = f"HTTP {status}"
-        except Exception as exc:  # noqa: BLE001 - any transport failure is retried
-            error = str(exc)[:200]
+        except UnsafeURLError:
+            error = "Destination blocked by URL guard"
+        except httpx.TimeoutException:
+            error = "Destination timed out"
+        except Exception:  # noqa: BLE001 - any transport failure is retried
+            error = "Could not reach destination"
         if attempts >= MAX_ATTEMPTS:
             await _deliveries.update(d["_id"], {"status": "failed", "attempts": attempts, "last_error": error})
             out["failed"] += 1

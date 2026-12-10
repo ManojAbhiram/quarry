@@ -6,16 +6,38 @@ import { decorateDecisionMakerContacts } from '../../utils/decisionMakers'
 import { Button, EmptyState, ErrorState, useToast } from '../../components/kit'
 import { leadKey, matchScore, PAGE_SIZE, pageSlice } from './leadHelpers'
 import { Dash, EmailStatusBadge, ExtLink, ScoreBar, SearchInput, SelectFilter, Tag } from './ui'
+import { formatChecked } from './emailStatus'
 import Provenance from '../../components/Provenance'
 import ExportMenu from './ExportMenu'
 import { EnrollDialog } from '../Outreach'
-import { outreachApi } from '../../api.p3'
+import { enrichApi, outreachApi } from '../../api.p3'
 
 const SENIORITY = {
   'C-Level': (t) => /chief|cxo|\bceo\b|\bcto\b|\bcro\b|\bcfo\b|\bcoo\b/.test(t),
   VP: (t) => /\bvp\b|vice president/.test(t),
   Director: (t) => t.includes('director'),
   Manager: (t) => t.includes('manager'),
+}
+
+const lookupReasons = {
+  suppressed: 'This contact or company is suppressed.',
+  contact_changed: 'The contact changed during lookup. Refresh and try again.',
+  finder_unavailable: 'The email finder did not respond. Check your provider settings.',
+  finder_not_configured: 'Connect an email finder in Settings.',
+  missing_company_or_name: 'A company domain and contact name are required for lookup.',
+  unconfirmed_address: 'The finder could not confirm a named work address.',
+  no_match: 'No work email was found.',
+}
+
+function contactKey(contact) {
+  return contact.id || contact._id || contact.name
+}
+
+function verificationMethod(method) {
+  if (!method) return ''
+  if (method.startsWith('provider:')) return method.split(':')[1]
+  return { dns_mx: 'DNS mail records', dns_implicit_mx: 'DNS address records', smtp_rcpt: 'SMTP mailbox check',
+    syntax_check: 'Address syntax', disposable: 'Disposable address check' }[method] || ''
 }
 
 /** Decision makers for one company at a time, with filters and server exports. */
@@ -31,6 +53,15 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   const [enrollOpen, setEnrollOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [sequences, setSequences] = useState([])
+  const [hasFinder, setHasFinder] = useState(false)
+  const [lookupStatus, setLookupStatus] = useState({})
+  useEffect(() => {
+    let active = true
+    enrichApi.keys().then((r) => {
+      if (active) setHasFinder(Boolean(r?.providers?.some((p) => ['hunter', 'pdl'].includes(p.provider) && p.byo_key)))
+    }).catch(() => {})
+    return () => { active = false }
+  }, [])
   useEffect(() => {
     if (!enrollOpen) return
     outreachApi.sequences().then((r) => setSequences(r?.sequences || [])).catch(() => setSequences([]))
@@ -62,12 +93,33 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   const reset = (fn) => (v) => { fn(v); setPage(1) }
 
   const companyList = leads.filter((l) => leadKey(l).toLowerCase().includes(companySearch.toLowerCase()))
-  const toggle = (name) => setSelected(selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name])
-  const allSelected = visible.length > 0 && visible.every((c) => selected.includes(c.name))
+  const toggle = (key) => setSelected(selected.includes(key) ? selected.filter((n) => n !== key) : [...selected, key])
+  const allSelected = visible.length > 0 && visible.every((c) => selected.includes(contactKey(c)))
 
   const outreachContacts = contacts
-    .filter((c) => selected.includes(c.name) && c.email)
-    .map((c) => ({ email: c.email, name: c.name, title: c.title, company: lead?.title || company, lead_id: lead?.id || lead?._id }))
+    .filter((c) => selected.includes(contactKey(c)) && (c.id || c._id))
+    .map((c) => ({ ...c, company: lead?.title || company, decision_maker_id: c.id || c._id }))
+
+  const checkEmail = async (contact, find) => {
+    const id = contact.id || contact._id
+    setLookupStatus((state) => ({ ...state, [id]: { busy: true, text: find ? 'Finding work email…' : 'Verifying email…' } }))
+    let message
+    try {
+      if (find) {
+        const result = (await enrichApi.findWorkEmail(leadId, id)).results?.[0]
+        message = result?.found ? `Work email found using ${result.email_source || result.provider}.` : lookupReasons[result?.reason] || lookupReasons.no_match
+        if (result?.found) await onRefresh()
+      } else {
+        await enrichApi.verifyContactEmail(id)
+        await onRefresh()
+        message = 'Email verification updated.'
+      }
+    } catch (err) {
+      message = err.message || 'Could not check this email.'
+    } finally {
+      setLookupStatus((state) => ({ ...state, [id]: { busy: false, text: message } }))
+    }
+  }
 
   const exportCsv = async () => {
     setExporting(true)
@@ -161,17 +213,19 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted" aria-live="polite">
                 <span>Showing <span className="tabular-nums">{visible.length}</span> of <span className="tabular-nums">{shown.length}</span> contacts at {company}, most relevant first</span>
                 <label className="flex h-10 items-center gap-2 text-sm text-ink">
-                  <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? selected.filter((n) => !visible.some((c) => c.name === n)) : [...new Set([...selected, ...visible.map((c) => c.name)])])} className="h-4 w-4 accent-primary-600" />
+                  <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? selected.filter((n) => !visible.some((c) => contactKey(c) === n)) : [...new Set([...selected, ...visible.map(contactKey)])])} className="h-4 w-4 accent-primary-600" />
                   Select all shown
                 </label>
               </div>
               <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
                 {visible.map((c, i) => {
                   const email = c.email
+                  const contactId = c.id || c._id
+                  const status = lookupStatus[contactId]
                   return (
-                    <li key={`${c.name}-${i}`} className="flex items-start gap-1 px-2 py-2.5 sm:px-3">
+                    <li key={contactId || `${c.name}-${i}`} className="flex items-start gap-1 px-2 py-2.5 sm:px-3">
                       <label className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center md:h-8 md:w-8">
-                        <input type="checkbox" checked={selected.includes(c.name)} onChange={() => toggle(c.name)} aria-label={`Select ${c.name}`} className="h-4 w-4 accent-primary-600" />
+                        <input type="checkbox" checked={selected.includes(contactKey(c))} onChange={() => toggle(contactKey(c))} aria-label={`Select ${c.name}`} className="h-4 w-4 accent-primary-600" />
                       </label>
                       <div className="grid min-w-0 flex-1 gap-x-4 gap-y-1 md:grid-cols-[1.4fr_1fr_auto] md:items-center">
                         <div className="min-w-0">
@@ -183,10 +237,17 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
                           </p>
                           {email && (
                             <p className="mt-1 flex flex-wrap items-center gap-1">
-                              <EmailStatusBadge lead={{ ...c, email }} showDate />
+                              <EmailStatusBadge lead={c} showDate unconfirmedLabel />
                               <Provenance provenance={c.provenance} field="email" label={`${c.name}'s email`} />
+                              {c.email_source_url ? <ExtLink href={c.email_source_url}>{c.email_source || 'Finder source'}</ExtLink> : c.email_source && <span className="text-xs text-muted">Found by {c.email_source}</span>}
+                              {formatChecked(c.email_observed_at) && <span className="text-xs text-muted">Found {formatChecked(c.email_observed_at)}</span>}
+                              {verificationMethod(c.email_verify_method) && <span className="text-xs text-muted">{verificationMethod(c.email_verify_method)}</span>}
+                              {(c.email_type !== 'work' || c.email_status !== 'verified' || c.email_catch_all !== false) && <span className="text-xs text-warn">Needs review</span>}
                             </p>
                           )}
+                          {contactId && !email && hasFinder && leadId && <div className="mt-2 flex flex-wrap items-center gap-2"><Button size="sm" variant="secondary" loading={status?.busy} onClick={() => checkEmail(c, true)} aria-label={`Find work email for ${c.name}`}>Find work email</Button><span className="text-xs text-muted">May use provider credits</span></div>}
+                          {contactId && email && <Button className="mt-1" size="sm" variant="ghost" loading={status?.busy} onClick={() => checkEmail(c, false)} aria-label={`Verify email for ${c.name}`}>Verify email</Button>}
+                          {status && <p role="status" className="mt-1 text-xs text-muted">{status.text}</p>}
                         </div>
                         <div className="flex flex-wrap items-center gap-2"><Tag>{c.persona_label || 'Influencer'}</Tag><span className="text-xs text-muted">{c.confidence_label} confidence</span></div>
                         <ScoreBar value={c.relevance_score ?? 0} label="Relevance" />
@@ -205,7 +266,7 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
             <span className="text-sm text-muted tabular-nums">{selected.length === 0 ? 'No contacts selected' : `${selected.length} ${selected.length === 1 ? 'contact' : 'contacts'} selected`}</span>
-            <Button disabled={outreachContacts.length === 0} title={outreachContacts.length === 0 ? 'Select contacts that have an email to add them to a sequence.' : undefined} onClick={() => setEnrollOpen(true)}>Add to sequence{outreachContacts.length > 0 ? ` (${outreachContacts.length})` : ''}</Button>
+            <Button disabled={outreachContacts.length === 0} title={outreachContacts.length === 0 ? 'Select contacts to review for a sequence.' : undefined} onClick={() => setEnrollOpen(true)}>Add to sequence{outreachContacts.length > 0 ? ` (${outreachContacts.length})` : ''}</Button>
             <EnrollDialog open={enrollOpen} onClose={() => setEnrollOpen(false)} contacts={outreachContacts} sequences={sequences} onDone={() => setSelected([])} />
           </div>
         </div>

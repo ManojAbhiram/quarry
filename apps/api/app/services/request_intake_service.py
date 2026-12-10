@@ -29,6 +29,7 @@ from app.services.llm import (
     LLMCompletionError,
     check_icp_consistency,
     describe_llm_failure,
+    discovery_failure_code,
     extract_intake_from_text,
     generate_chip_suggestion,
     generate_structured_icp,
@@ -165,7 +166,11 @@ async def analyze_sources(
 # ── ICP ───────────────────────────────────────────────────────────────────────
 
 def _intake_ai_error(exc: LLMCompletionError) -> HTTPException:
-    detail = exc.detail if exc.reason == "provider_error" else describe_llm_failure(exc)
+    detail = {
+        "provider_credentials": "The AI provider rejected these credentials. Check the connection in Profile.",
+        "provider_rate_limited": "The AI provider limited this request. Check your allowance and try again.",
+        "unsupported_model_settings": "The selected AI model does not support these settings. Review your model selection.",
+    }.get(discovery_failure_code(exc), describe_llm_failure(exc))
     return HTTPException(status_code=502, detail=detail)
 
 
@@ -235,6 +240,9 @@ def _extract_icp_value(dim) -> str:
 
 
 def _build_ideal_lead_profile(intake, icp) -> str:
+    required = [f"{label}: {value.strip()}" for label, value in
+                (("Required location", icp.required_location), ("Required industry", icp.required_industry))
+                if value and value.strip()]
     return (
         f"Product Name: {intake.product_name}\n"
         f"One-liner: {intake.one_liner}\n"
@@ -246,6 +254,7 @@ def _build_ideal_lead_profile(intake, icp) -> str:
         f"BUYING SIGNALS:\n{_extract_icp_value(icp.buying_signals)}\n\n"
         f"COMPLIANCE:\n{_extract_icp_value(icp.compliance)}\n\n"
         f"DEPLOYMENT PREFERENCES:\n{_extract_icp_value(icp.deployment_pref)}"
+        + ("\n\n" + "\n".join(required) if required else "")
     )
 
 

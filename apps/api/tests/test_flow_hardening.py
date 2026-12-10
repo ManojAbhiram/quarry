@@ -119,7 +119,7 @@ async def test_failure_reason_is_stored_and_returned(db):
     assert request_to_out(doc, {}).failure_reason == "Serper rejected the API key"
 
 
-@pytest.mark.parametrize("code, expected", [(401, "API key"), (403, "API key"), (429, "rate limit")])
+@pytest.mark.parametrize("code, expected", [(401, "provider_credentials"), (403, "provider_credentials"), (429, "provider_rate_limited")])
 async def test_serper_http_errors_become_a_readable_reason(monkeypatch, code, expected):
     from app.services import leads as pipeline
 
@@ -129,7 +129,7 @@ async def test_serper_http_errors_become_a_readable_reason(monkeypatch, code, ex
 
     monkeypatch.setattr(pipeline, "fetch_leads_from_serper", boom)
     items, reason = await pipeline._fetch_all_serper_results(["q1", "q2"])
-    assert items == [] and "Serper" in reason and expected in reason
+    assert items == [] and reason == [expected, expected]
 
 
 async def test_serper_success_has_no_failure_reason(monkeypatch):
@@ -140,7 +140,7 @@ async def test_serper_success_has_no_failure_reason(monkeypatch):
 
     monkeypatch.setattr(pipeline, "fetch_leads_from_serper", ok)
     items, reason = await pipeline._fetch_all_serper_results(["q"])
-    assert len(items) == 1 and reason is None
+    assert len(items) == 1 and reason == []
 
 
 async def test_orphaned_pending_requests_fail_on_startup(db):

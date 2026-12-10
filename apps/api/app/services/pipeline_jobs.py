@@ -22,14 +22,14 @@ PIPELINE_MAX_ATTEMPTS = 2
 
 async def _prepare(request_id: str, user_id: str) -> str:
     """Return the user's Serper key, and clear a stale 'Failed' left by an interrupted earlier attempt."""
-    key = await get_user_serper_key(user_id)
-    if not key:
-        reason = "No Serper API key configured for this user"
-        await fail_pending_request(request_id, reason)
-        raise jobs.PermanentJobError(reason)
     doc = await get_request_by_id(request_id, user_id)
     if doc is None:
         raise jobs.PermanentJobError("Request no longer exists")
+    key = await get_user_serper_key(user_id)
+    if not key:
+        reason = "No Serper API key configured for this user"
+        await fail_pending_request(request_id, reason, reason_code="provider_credentials")
+        raise jobs.PermanentJobError(reason)
     if doc.get("status") != "Pending":
         await update_request_status(request_id, "Pending")
     return key
@@ -40,7 +40,8 @@ async def _check_outcome(request_id: str, user_id: str) -> dict:
     status = (doc or {}).get("status")
     if status == "Failed":
         raise jobs.PermanentJobError((doc or {}).get("failure_reason") or "The pipeline failed")
-    return {"request_id": request_id, "request_status": status}
+    return {"request_id": request_id, "request_status": status,
+            **({"result_summary": doc["result_summary"]} if (doc or {}).get("result_summary") else {})}
 
 
 async def handle_pipeline_run(payload: dict) -> dict:

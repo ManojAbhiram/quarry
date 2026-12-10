@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 
@@ -88,9 +89,9 @@ async def test_enroll_skips_duplicates_suppressed_and_invalid(api, signup, make_
     assert {s["reason"] for s in res["skipped"]} == {"duplicate", "suppressed", "no_email"}
 
 
-async def test_send_follow_up_threading_and_unsubscribe_headers(api, signup, make_sequence, smtp):
+async def test_send_follow_up_threading_and_unsubscribe_headers(api, signup, make_sequence, smtp, imap):
     h, _ = await signup()
-    await started(api, h, make_sequence)
+    box, _, _ = await started(api, h, make_sequence)
     stats = await service.run_due(NOW)
     assert stats["sent"] == 1
     first = smtp.sent[0]
@@ -100,6 +101,7 @@ async def test_send_follow_up_threading_and_unsubscribe_headers(api, signup, mak
     assert "In-Reply-To" not in first
     # nothing is due before the 2-day delay, then the follow-up threads onto the first message
     assert (await service.run_due(NOW + timedelta(days=1)))["sent"] == 0
+    await inbound.poll_mailbox(box, NOW + timedelta(days=2))
     assert (await service.run_due(NOW + timedelta(days=2, minutes=1)))["sent"] == 1
     second = smtp.sent[1]
     assert second["In-Reply-To"] == first["Message-ID"] and second["Subject"] == "Re: Hi Lena"
@@ -139,6 +141,7 @@ async def test_auto_replies_are_ignored(api, signup, make_sequence, smtp, imap):
     imap.inbox.append((3, reply(mid, "<a3@x>").replace(b"Re: Hi", b"Out of office: Hi")))
     res = (await api.post(f"/api/outreach/mailboxes/{box['_id']}/poll", headers=h)).json()
     assert res["processed"] == {"auto_reply": 3}
+    await inbound.poll_mailbox(box, NOW + timedelta(days=3))
     assert (await service.run_due(NOW + timedelta(days=3)))["sent"] == 1  # still going
 
 
@@ -252,7 +255,9 @@ async def test_imap_failure_is_recorded_not_raised(api, signup, make_sequence, i
     imap.boom = True
     res = (await api.post(f"/api/outreach/mailboxes/{box['_id']}/poll", headers=h)).json()
     assert res["processed"] == {}
-    assert "imap down" in (await TABLES["outreach_mailboxes"].get(_id=box["_id"]))["imap_error"]
+    assert res['mailbox']['inbound_health'] == 'imap_check_failed'
+    stored = await TABLES['outreach_mailboxes'].get(_id=box['_id'])
+    assert stored['imap_error'] == 'Inbound inbox check failed' and 'imap down' not in str(stored)
 
 
 async def test_one_click_unsubscribe_adds_suppression_and_stops_sequence(api, signup, make_sequence, smtp):
@@ -311,16 +316,72 @@ async def test_dns_preflight_reports_spf_dkim_dmarc(api, signup, dns):
     assert (await api.post(f"/api/outreach/mailboxes/{box['_id']}/preflight", headers=h)).json()["overall"] == "warn"
 
 
-async def test_enroll_from_leads_uses_decision_maker_emails(api, signup, make_sequence):
+async def test_enroll_from_leads_requires_approval_for_verified_stored_email(api, signup, make_sequence):
+    from app.verification.types import VerificationResult
+
     h, uid = await signup()
     _, seq = await make_sequence(h)
     lead_id = await TABLES["leads"].insert({"request_id": "r", "user_id": uid, "url": "https://acme.test", "title": "Acme"})
-    await TABLES["decision_makers"].insert({"lead_id": lead_id, "name": "Dee Fox", "title": "CTO", "email": "dee@acme.test"})
+    dm = await TABLES['decision_makers'].insert({'lead_id': lead_id, 'name': 'Dee Fox', 'title': 'CTO',
+        'email': 'dee@acme.test', 'email_type': 'work',
+        **VerificationResult('dee@acme.test', 'verified', 'Mailbox confirmed', 'provider:fixture',
+                             catch_all=False).lead_fields()})
     await TABLES["decision_makers"].insert({"lead_id": lead_id, "name": "No Mail", "title": "CEO"})
-    res = (await api.post(f"/api/outreach/sequences/{seq['_id']}/enroll", headers=h, json={"lead_ids": [lead_id]})).json()
+    url = f"/api/outreach/sequences/{seq['_id']}/enroll"
+    res = (await api.post(url, headers=h, json={'lead_ids': [lead_id]})).json()
+    assert res['enrolled'] == 0
+    res = (await api.post(url, headers=h, json={'contacts': [{'decision_maker_id': dm,
+        'email': 'spoof@acme.test'}], 'approvals': [{'decision_maker_id': dm, 'email': 'dee@acme.test'}]})).json()
     assert res["enrolled"] == 1
     enr = (await TABLES["outreach_enrollments"].find())[0]
+    assert enr['email'] == 'dee@acme.test'
     assert enr["contact"]["company"] == "Acme" and enr["contact"]["name"] == "Dee Fox"
+
+
+async def test_concurrent_ticks_claim_once_and_uncertain_delivery_stays_on_hold(api, signup, make_sequence, smtp, monkeypatch):
+    h, _ = await signup()
+    await started(api, h, make_sequence)
+    inside, release = asyncio.Event(), asyncio.Event()
+
+    async def uncertain(creds, message):
+        smtp.sent.append(message)
+        inside.set()
+        await release.wait()
+        raise SendError('Lost SMTP acceptance response', uncertain=True)
+
+    monkeypatch.setattr(smtp, 'send', uncertain)
+    first = asyncio.create_task(service.run_due(NOW))
+    await asyncio.wait_for(inside.wait(), timeout=3)
+    try:
+        assert (await asyncio.wait_for(service.run_due(NOW), timeout=3))['sent'] == 0
+    finally:
+        release.set()
+        await first
+    assert (await service.run_due(NOW + timedelta(days=3)))['sent'] == 0
+    assert len(smtp.sent) == 1
+    enrollment = (await TABLES['outreach_enrollments'].find())[0]
+    assert enrollment['send_claim']['state'] == 'uncertain'
+    assert enrollment['send_claim']['message_id'] == smtp.sent[0]['Message-ID']
+
+
+async def test_follow_up_waits_for_healthy_inbound_poll_and_reply_stops_it(api, signup, make_sequence, smtp, imap):
+    h, _ = await signup()
+    box, seq, _ = await started(api, h, make_sequence)
+    assert (await service.run_due(NOW))['sent'] == 1
+    assert (await service.run_due(NOW + timedelta(days=3)))['sent'] == 0
+    stored = await TABLES['outreach_mailboxes'].get(_id=box['_id'])
+    recent = NOW + timedelta(days=3, minutes=1)
+    assert await inbound.poll_mailbox(stored, recent) == {}
+    imap.boom = True
+    assert await inbound.poll_mailbox(stored, recent + timedelta(minutes=1)) == {}
+    stored = await TABLES['outreach_mailboxes'].get(_id=box['_id'])
+    assert stored['imap_last_success_at'] == recent
+    assert (await service.run_due(recent + timedelta(minutes=2)))['sent'] == 0
+    imap.boom = False
+    imap.inbox.append((7, reply(smtp.sent[0]['Message-ID'])))
+    assert await inbound.poll_mailbox(stored, recent + timedelta(minutes=3)) == {'reply': 1}
+    assert (await service.run_due(recent + timedelta(minutes=4)))['sent'] == 0
+    assert (await TABLES['outreach_enrollments'].find())[0]['status'] == 'replied'
 
 
 async def test_dsn_and_reply_parsers_directly():

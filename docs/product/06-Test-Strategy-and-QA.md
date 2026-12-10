@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | What is tested, how, and what is still unverified |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 
 ---
 
@@ -78,6 +78,21 @@ Browser QA covers these behaviors alongside automated checks where available.
 | Team invitations | Invitation email sends in the background. The response includes an `email_status`. |
 | Error notifications | Toasts appear at the top and keep the primary action visible. |
 | Dialogs on short screens | Primary actions stay visible in a sticky footer. |
+
+## Quarry lead quality regression checks
+
+The fixture suites exercise durable provider limits and sample admission, result summaries, evidence-aware filtering, named contact verification, delivery revalidation and restoration after erasure. Chromium exercises saved intake and required criteria, the result summary, keyboard focus in the review drawer, suppression-aware downloads and two-account sharing. Fixture-based results establish application behavior. Live search quality and provider billing need a separately measured trial.
+
+### Cold mobile startup
+
+Build the production frontend. From `apps/api`, set `QUARRY_BROWSER_SMOKE=1` and `QUARRY_BROWSER_STARTUP=1`, then run `python -m pytest tests/browser/test_smoke.py -q -s`. Chromium disables the cache and uses a 390 × 844 viewport, 100 ms latency, 200,000 bytes/s download, 93,750 bytes/s upload and 4× CPU throttling. The output includes compressed entry and initial JavaScript sizes, navigation load time and the latest largest-contentful-paint candidate where available.
+
+| Route | Initial JavaScript, gzip | Navigation load | Largest content paint candidate |
+|---|---:|---:|---:|
+| Dashboard | 290 → 216 kB | 5.83 → 4.25 s | 5.98 → 5.32 s |
+| Request details | 290 → 256 kB | 5.80 → 4.17 s | 6.77 → 5.94 s |
+
+The compressed entry chunk fell from 290 to 213 kB after route splitting. The timings are single local fixture runs and can vary with host load.
 
 # 6. Known gaps (not yet verified)
 

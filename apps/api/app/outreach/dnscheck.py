@@ -51,4 +51,4 @@ async def preflight(domain: str, selectors: tuple[str, ...] | list[str] | None =
     checks = {"spf": spf, "dkim": dkim, "dmarc": dmarc}
     statuses = {c["status"] for c in checks.values()}
     overall = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "pass")
-    return {"domain": domain, "overall": overall, "checks": checks}
+    return {'domain': domain, 'overall': overall, 'checks': checks, 'scope': 'dns_records'}

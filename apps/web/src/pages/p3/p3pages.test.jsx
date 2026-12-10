@@ -69,10 +69,15 @@ describe('Outreach', () => {
     const user = userEvent.setup()
     outreachApi.enroll.mockResolvedValue({ enrolled: 1, skipped: [{ reason: 'duplicate' }] })
     const onDone = vi.fn()
-    wrap(<EnrollDialog open onClose={() => {}} contacts={[{ email: 'a@b.test' }]} sequences={[SEQ]} onDone={onDone} />)
-    expect(screen.getByText(/1 contact with an email selected/)).toBeInTheDocument()
+    wrap(<EnrollDialog open onClose={() => {}} contacts={[{
+      decision_maker_id: 'dm1', email: 'a@b.test', email_type: 'work', email_status: 'verified', email_catch_all: false,
+    }]} sequences={[SEQ]} onDone={onDone} />)
+    expect(screen.getByRole('button', { name: /enroll/i })).toBeDisabled()
+    await user.click(screen.getByRole('checkbox', { name: /I approve the 1 eligible work address/ }))
     await user.click(screen.getByRole('button', { name: /enroll/i }))
-    await waitFor(() => expect(outreachApi.enroll).toHaveBeenCalledWith('s1', { contacts: [{ email: 'a@b.test' }] }))
+    await waitFor(() => expect(outreachApi.enroll).toHaveBeenCalledWith('s1', {
+      contacts: [{ decision_maker_id: 'dm1' }], approvals: [{ decision_maker_id: 'dm1', email: 'a@b.test' }], sequence_revision: 0,
+    }))
     expect(await screen.findByText('Enrolled 1, skipped 1.')).toBeInTheDocument()
     expect(onDone).toHaveBeenCalled()
   })

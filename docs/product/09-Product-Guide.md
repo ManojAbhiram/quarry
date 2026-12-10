@@ -1,6 +1,6 @@
 # Quarry Customer Guide
 
-[Documentation index](../README.md) · Document revision 1.1 · Last reviewed: 18 November 2026
+[Documentation index](../README.md) · Document revision 1.2 · Last reviewed: 10 December 2026
 
 From your first search to confident outreach. A practical guide to finding, reviewing, organizing, and engaging the right companies.
 
@@ -775,6 +775,12 @@ Erasure is scoped to the relevant account. It does not automatically recall down
 Use **Reject lead** in a drawer or **Restore lead** if a rejection was mistaken. Rejected leads are eligible for deletion after 30 days; restore them before retention cleanup if needed. Retention can also remove expired and old unenriched/unlisted leads. **Delete expired leads now** performs a real deletion; review the scope with your administrator first. A Saved company mark is not the same as named-list membership.
 
 **Delete account** permanently removes the account's research, automation, jobs, and integration credentials in Quarry. If you are the sole owner of a workspace with other members, give another member the **Owner** role first. Handle previously downloaded exports, mailbox records, and external CRM copies under your organization's policy.
+
+## Checking evidence before contact
+
+Enter **Required company location** or **Required company industry** in the ICP review when an exact criterion matters. Set optional two-letter search codes to tune retrieval. The cost panel shows the search and AI ceilings and links to missing setup. **Run a sample first** uses up to one model call and one search. Results with unconfirmed required evidence stay in review. Open a source to see the supported field and excerpt when available.
+
+Use **Find work email** for a selected decision maker and review the source and verification status before enrolling an approved contact. A follow-up waits when inbox polling becomes stale. Use the Watch page to see what was scanned and when. Saved searches filter stored leads.
 
 ## 22. Put the Workflow into Practice
 

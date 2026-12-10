@@ -17,9 +17,12 @@ import aiosmtplib
 class SendError(Exception):
     """Sending failed. `permanent` True means the recipient/server rejected it for good (5xx)."""
 
-    def __init__(self, message: str, permanent: bool = False):
+    def __init__(self, message: str, permanent: bool = False, *, uncertain: bool = False,
+                 recipient_rejected: bool | None = None):
         super().__init__(message)
         self.permanent = permanent
+        self.uncertain = uncertain
+        self.recipient_rejected = permanent if recipient_rejected is None else recipient_rejected
 
 
 @dataclass
@@ -69,11 +72,15 @@ class RealSmtp:
                 timeout=20,
             )
         except aiosmtplib.SMTPRecipientsRefused as exc:
-            raise SendError(str(exc), permanent=True) from exc
+            permanent = all(500 <= recipient.code < 600 for recipient in exc.recipients)
+            raise SendError('SMTP recipient rejected', permanent=permanent) from exc
         except aiosmtplib.SMTPResponseException as exc:
-            raise SendError(str(exc), permanent=500 <= exc.code < 600 and exc.code not in (535, 530)) from exc
+            permanent = 500 <= exc.code < 600 and exc.code not in (535, 530)
+            raise SendError('SMTP submission rejected', permanent=permanent, recipient_rejected=False) from exc
+        except aiosmtplib.SMTPConnectError as exc:
+            raise SendError('SMTP connection failed before submission') from exc
         except (aiosmtplib.SMTPException, OSError, asyncio.TimeoutError) as exc:
-            raise SendError(str(exc), permanent=False) from exc
+            raise SendError('SMTP submission outcome is unknown', uncertain=True) from exc
 
 
     async def verify_login(self, creds: MailboxCreds) -> None:
@@ -123,17 +130,21 @@ class RealImap:
         conn = imaplib.IMAP4_SSL(creds.imap_host, creds.imap_port, ssl_context=ssl.create_default_context(), timeout=30)
         try:
             conn.login(creds.imap_username or creds.smtp_username, (creds.imap_password or creds.smtp_password).replace(" ", ""))
-            conn.select("INBOX", readonly=True)
+            if conn.select('INBOX', readonly=True)[0] != 'OK':
+                raise SendError('IMAP could not open INBOX')
             typ, data = conn.uid("SEARCH", None, f"UID {after_uid + 1}:*")
-            if typ != "OK" or not data or not data[0]:
+            if typ != 'OK':
+                raise SendError('IMAP search failed')
+            if not data or not data[0]:
                 return out
             for raw_uid in data[0].split():
                 uid = int(raw_uid)
                 if uid <= after_uid:  # IMAP returns the last message for "N:*" even when N is beyond the end
                     continue
                 typ, parts = conn.uid("FETCH", str(uid), "(RFC822)")
-                if typ == "OK" and parts and isinstance(parts[0], tuple):
-                    out.append((uid, parts[0][1]))
+                if typ != 'OK' or not parts or not isinstance(parts[0], tuple):
+                    raise SendError('IMAP message fetch failed')
+                out.append((uid, parts[0][1]))
         finally:
             try:
                 conn.logout()

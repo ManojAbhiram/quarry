@@ -16,7 +16,13 @@ vi.mock('../../api', () => ({
     verifyAndSaveLeadEmail: vi.fn(),
   },
 }))
+vi.mock('../../api.p3', () => ({
+  enrichApi: { keys: vi.fn().mockResolvedValue({ providers: [] }), findWorkEmail: vi.fn() },
+  outreachApi: { sequences: vi.fn().mockResolvedValue({ sequences: [] }) },
+}))
 
+import { api } from '../../api'
+import { enrichApi } from '../../api.p3'
 import { ToastProvider } from '../../components/kit'
 import RequestDetails from '../RequestDetails'
 
@@ -52,6 +58,22 @@ function renderPage(request, leads, { keepMock = false } = {}) {
 describe('RequestDetails', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('runs a lookup for the selected contact and announces the row outcome', async () => {
+    api.getDecisionMakers.mockResolvedValueOnce({ decision_makers: [
+      { id: 'person-1', lead_id: 'id-0', company_name: 'Company 000', name: 'Dee Fox', title: 'CTO' },
+      { id: 'person-2', lead_id: 'id-0', company_name: 'Company 000', name: 'Jane Doe', title: 'CEO' },
+    ] })
+    enrichApi.keys.mockResolvedValueOnce({ providers: [{ provider: 'hunter', byo_key: '…1234' }] })
+    enrichApi.findWorkEmail.mockResolvedValueOnce({ results: [{ found: false, reason: 'unconfirmed_address' }] })
+    renderPage({ status: 'Completed' }, makeLeads(1))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Decision makers' }))
+    await user.click(await screen.findByRole('button', { name: 'Find work email for Dee Fox' }))
+    expect(enrichApi.findWorkEmail).toHaveBeenCalledExactlyOnceWith('id-0', 'person-1')
+    expect(await screen.findByText('The finder could not confirm a named work address.')).toHaveAttribute('role', 'status')
+    expect(screen.getByRole('button', { name: 'Find work email for Jane Doe' })).toBeEnabled()
+  })
+
   it('shows a loading state, then the companies with a text email status', async () => {
     renderPage({ status: 'Completed' }, makeLeads(3))
     expect(screen.getByRole('status', { name: 'Loading results' })).toBeInTheDocument()
@@ -84,6 +106,16 @@ describe('RequestDetails', () => {
     expect(await screen.findByText('No companies matched this profile')).toBeInTheDocument()
     await userEvent.click(screen.getAllByRole('button', { name: 'Edit request' })[1])
     expect(await screen.findByText('Intake page')).toBeInTheDocument()
+  })
+
+  it('counts qualified companies separately from companies in review and shows the stop reason', async () => {
+    renderPage({ status: 'Completed', result_summary: {
+      outcome: 'partial', requested: 25, accepted: 1, needs_review: 1, excluded: 0,
+      reason_codes: ['budget_exhausted'],
+    } }, makeLeads(2))
+    expect(await screen.findByText('1 of 25 companies qualified')).toBeInTheDocument()
+    expect(screen.getByText(/run reached its provider budget/i)).toBeInTheDocument()
+    expect(screen.getByText(/1 company needs review/i)).toBeInTheDocument()
   })
 
   it('pages a large run 25 at a time with the total visible, and search covers all rows', async () => {

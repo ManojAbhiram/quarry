@@ -171,6 +171,23 @@ async def test_erase_without_suppression_and_validation(db):
         await erase_person_by_email("o1", "acme.com")  # a domain is not a person
 
 
+async def test_erase_removes_matching_source_excerpts_and_preserves_other_evidence(db):
+    sensitive = {"evidence_text": "Contact JANE@acme.com", "source_url": "https://acme.com/contact"}
+    company = {"evidence_text": "Acme builds pumps", "source_url": "https://acme.com/about"}
+    data = {"provenance": {"contact_name": sensitive, "industry": company}, "email": "sales@acme.com",
+            "email_verified_address": "jane@acme.com", "email_status": "verified"}
+    lead_id = await TABLES["leads"].insert({"user_id": "o1", **data})
+    other = await TABLES["leads"].insert({"user_id": "o2", **data})
+    enrichment = await TABLES["lead_enrichments"].insert({"lead_id": lead_id, **data})
+
+    await erase_person_by_email("o1", "jane@acme.com")
+    for table, row_id in [("leads", lead_id), ("lead_enrichments", enrichment)]:
+        row = await TABLES[table].get(_id=row_id)
+        assert row["provenance"] == {"industry": company}
+        assert row["email"] == "sales@acme.com" and row["email_verified_address"] is None
+    assert (await TABLES["leads"].get(_id=other))["provenance"]["contact_name"] == sensitive
+
+
 async def test_erase_removes_embedded_contacts_outreach_and_webhook_copies(db):
     email = "jane@acme.com"
     lead_id, _, _ = await _seed_person("o1", email)

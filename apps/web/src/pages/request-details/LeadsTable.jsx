@@ -100,7 +100,8 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
               </div>
               <dl className="mt-2 grid grid-cols-[5.5rem_1fr] items-center gap-x-3 gap-y-2 text-sm">
                 <dt className="text-xs text-muted">Match</dt>
-                <dd><ScoreBar value={matchScore(lead)} className="justify-start" /></dd>
+                <dd>{lead.company_origin === 'provided' ? 'Provided by user' : lead.qualification_status === 'needs_review'
+                  ? 'Needs review' : <ScoreBar value={matchScore(lead)} className="justify-start" />}</dd>
                 <dt className="text-xs text-muted">Decision maker</dt>
                 <dd className="min-w-0">
                   {contact.name ? (
@@ -174,7 +175,8 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
                     ) : <Dash />}
                   </td>
                   <td className="min-w-0 px-3 py-2.5"><EmailCell lead={lead} /></td>
-                  <td className="px-3 py-2.5"><ScoreBar value={matchScore(lead)} /></td>
+                  <td className="px-3 py-2.5">{lead.company_origin === 'provided' ? 'Provided by user' : lead.qualification_status === 'needs_review'
+                    ? 'Needs review' : <ScoreBar value={matchScore(lead)} />}</td>
                   <td className="px-3 py-2.5"><IntentCell lead={lead} /></td>
                   <td className="px-2 py-2.5" onClick={(e) => e.stopPropagation()}>
                     <LeadActionsMenu name={name} flags={flags} onToggle={(kind) => onToggleFlag(name, kind)} leadIds={[lead._id || lead.id]} />

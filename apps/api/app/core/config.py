@@ -94,8 +94,14 @@ class Settings:
     SCRAPE_TIMEOUT: int = int(os.getenv("SCRAPE_TIMEOUT", "15"))
     MAX_SCRAPE_RESPONSE_BYTES: int = max(1, int(os.getenv("MAX_SCRAPE_RESPONSE_BYTES", "2097152")))
     MAX_SCRAPE_TEXT_CHARS: int = 12000
-    MAX_LEADS_TO_PROCESS: int = int(os.getenv("MAX_LEADS_TO_PROCESS", "40"))
+    MAX_LEADS_TO_PROCESS: int = max(1, int(os.getenv("MAX_LEADS_TO_PROCESS", "600")))
     MAX_ACTIVE_RUNS_PER_USER: int = max(1, int(os.getenv("MAX_ACTIVE_RUNS_PER_USER", "3")))
+    MAX_SEARCH_CALLS_PER_RUN: int = max(1, int(os.getenv("MAX_SEARCH_CALLS_PER_RUN", "2400")))
+    MAX_LLM_CALLS_PER_RUN: int = max(1, int(os.getenv("MAX_LLM_CALLS_PER_RUN", "2000")))
+    MAX_ESTIMATED_INPUT_TOKENS_PER_RUN: int = max(1, int(os.getenv("MAX_ESTIMATED_INPUT_TOKENS_PER_RUN", "16000000")))
+    MAX_RUN_SECONDS: int = max(1, int(os.getenv("MAX_RUN_SECONDS", "1800")))
+    MAX_MONTHLY_SEARCH_CALLS_PER_USER: int = max(0, int(os.getenv("MAX_MONTHLY_SEARCH_CALLS_PER_USER", "0")))
+    MAX_MONTHLY_LLM_CALLS_PER_USER: int = max(0, int(os.getenv("MAX_MONTHLY_LLM_CALLS_PER_USER", "0")))
 
     # Company enrichment (LinkedIn firmographics + market/funding signals)
     # LinkedIn firmographics cost ~1 Serper query per lead; signals cost ~4 per lead.

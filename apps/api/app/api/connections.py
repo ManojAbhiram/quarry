@@ -44,9 +44,12 @@ def connection_status(user):
     if not connection:
         return {'has_key': False, 'providers': providers, 'models': [], 'verification': None}
     key = decrypt_secret(connection['key_encrypted'])
+    sample = user.get('last_research_sample') or {}
     return {key: value for key, value in connection.items() if key != 'key_encrypted'} | {
         'has_key': bool(key), 'masked': mask_secret(key) if key else None, 'providers': providers,
         'ready': bool(key and connection.get('primary_model')),
+        'last_sample': {k: sample[k] for k in ('outcome', 'reason', 'checked_at') if k in sample}
+        if sample.get('connection_revision') == connection.get('revision') else None,
     }
 
 

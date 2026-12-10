@@ -15,6 +15,7 @@ import { api } from '../api'
 import TeamSettings from './TeamSettings'
 import Integrations from './CrmIntegrations'
 import AcceptInvite from './AcceptInvite'
+import Watch from './Watch'
 import OrgSwitcher from '../components/OrgSwitcher'
 
 const wrap = (ui, path = '/') =>
@@ -29,6 +30,32 @@ beforeEach(() => {
   localStorage.removeItem('pending_invite')
   Object.assign(auth, { user: signedInUser, loading: false })
   Object.assign(org, { orgs: [], activeOrg: null, role: null, can: () => true })
+})
+
+describe('Watch', () => {
+  it('shows scan coverage, source evidence and partial alert delivery', async () => {
+    api.get.mockImplementation(async (path) => {
+      if (path === '/watch/signals') return {
+        scan: {
+          status: 'partial', last_attempt_at: '2026-12-10T12:00:00Z', last_success_at: '2026-12-10T06:00:00Z',
+          attempted_domains: 3, scanned_domains: 2, domain_limit: 40, error: 'Some signal sources were unavailable',
+        },
+        signals: [{
+          _id: 'signal', kind: 'hiring', domain: 'acme.test', summary: '1 new role',
+          source_kind: 'employer_careers', source_url: 'https://acme.test/careers', observed_at: '2026-12-10T12:00:00Z',
+        }],
+      }
+      return { searches: [{ _id: 'search', name: 'New leads', email_alerts: true, has_slack: true,
+        channel_status: { email: { status: 'delivered' }, slack: { status: 'failed' } } }] }
+    })
+    wrap(<Watch />)
+    expect(await screen.findByText('Last successful scan')).toBeInTheDocument()
+    expect(screen.getByText('2 of 3 attempted (limit 40)')).toBeInTheDocument()
+    expect(screen.getByText('Some signal sources were unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Employer careers page' })).toHaveAttribute('href', 'https://acme.test/careers')
+    expect(screen.getByText('Email delivered')).toBeInTheDocument()
+    expect(screen.getByText('Slack failed')).toBeInTheDocument()
+  })
 })
 
 describe('OrgSwitcher', () => {

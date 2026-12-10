@@ -8,6 +8,14 @@ const METHODS = {
   linkedin_search: 'Found through a LinkedIn search',
   market_signals: 'Found through funding and hiring searches',
   site_probe: 'Detected from the website',
+  organization_metadata: 'Read from organization metadata',
+  mailto: 'Read from an email link',
+}
+
+const EVIDENCE_STATES = {
+  observed: 'Observed evidence',
+  inferred: 'Inferred',
+  provided: 'Provided by user',
 }
 
 function formatWhen(iso) {
@@ -20,7 +28,7 @@ function formatWhen(iso) {
 export function pickProvenance(provenance, fields) {
   for (const f of [].concat(fields)) {
     const info = provenance?.[f]
-    if (info?.source_url) return info
+    if (info?.source_url || info?.evidence_status === 'provided') return info
   }
   return null
 }
@@ -104,12 +112,13 @@ export default function Provenance({ provenance, field, label = 'this value', cl
           transition={{ duration: 0.15 }}
           className="absolute left-0 top-full z-20 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-surface p-3 text-left shadow-lift"
         >
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Source</p>
-          <a href={info.source_url} target="_blank" rel="noopener noreferrer" className="mt-0.5 block break-all text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">{EVIDENCE_STATES[info.evidence_status] || 'Source reference'}</p>
+          {info.source_url && <a href={info.source_url} target="_blank" rel="noopener noreferrer" className="mt-0.5 block break-all text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300">
             {host}
-          </a>
-          <p className="break-all text-xs text-muted">{info.source_url}</p>
-          <p className="mt-2 text-xs text-ink">{METHODS[info.method] || 'Collected from a public page'}</p>
+          </a>}
+          {info.source_url && <p className="break-all text-xs text-muted">{info.source_url}</p>}
+          {info.evidence_text && <blockquote className="mt-2 break-words text-xs text-ink">{info.evidence_text}</blockquote>}
+          {METHODS[info.method] && <p className="mt-2 text-xs text-ink">{METHODS[info.method]}</p>}
           {when && <p className="text-xs text-muted">Retrieved {when}</p>}
         </motion.div>
       )}

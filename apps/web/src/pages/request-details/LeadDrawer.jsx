@@ -156,7 +156,7 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
       onClose={onClose}
       title={name}
       icon={<CompanyLogo name={name} website={lead.url} size="h-11 w-11" />}
-      subtitle={lead.industry || 'Industry not available'}
+      subtitle={<>{lead.industry || 'Industry not available'} <Provenance provenance={prov} field="company_name" label="the company name" /></>}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button variant="secondary" onClick={onViewDecisionMakers}>View decision makers</Button>
@@ -173,9 +173,19 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
       }
     >
       {lead.enrichment_failed && <EnrichmentFailedNotice lead={lead} leadId={leadId} onRetried={onRefresh} />}
+      {lead.qualification_status === 'needs_review' && !lead.enrichment_failed && (
+        <p className="mb-3 text-sm text-muted">
+          {({
+            identity_unconfirmed: 'The company identity could not be confirmed from its website.',
+            required_location_unconfirmed: 'The website evidence did not confirm the required location.',
+            required_industry_unconfirmed: 'The website evidence did not confirm the required industry.',
+          })[lead.qualification_reason] || 'This company needs a manual review.'}
+        </p>
+      )}
 
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Match score">{lead.match_score != null ? Math.round(matchScore(lead)) : null}</Stat>
+        <Stat label="Fit">{lead.company_origin === 'provided' ? 'Provided by user' : lead.qualification_status === 'needs_review'
+          ? 'Needs review' : lead.match_score != null ? Math.round(matchScore(lead)) : null}</Stat>
         <Stat label="Employees">{lead.employee_size_estimate}</Stat>
         <Stat label="Growth">{lead.growth}</Stat>
         <Stat label="Funding">{lead.funding_stage}</Stat>

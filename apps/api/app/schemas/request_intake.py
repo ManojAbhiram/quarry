@@ -39,6 +39,10 @@ class StructuredICP(BaseModel):
     buying_signals: Union[ICPDimension, str] = Field(..., description="hiring signals, funding events, tool evaluations")
     compliance: Union[ICPDimension, str] = Field(..., description="HIPAA, GDPR, FedRAMP sensitivity")
     deployment_pref: Union[ICPDimension, str] = Field(..., description="cloud infra, on-prem maturity")
+    required_location: Optional[str] = Field(None, max_length=160)
+    required_industry: Optional[str] = Field(None, max_length=160)
+    search_country: Optional[str] = Field(None, pattern="^[A-Za-z]{2}$")
+    search_language: Optional[str] = Field(None, pattern="^[A-Za-z]{2}$")
 
 
 # ── Requests ──────────────────────────────────────────────────────────────────

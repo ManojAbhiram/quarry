@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | High-level system design (architecture, data flow, runtime, decisions) |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 | **Applies to** | Current code: API in `apps/api`, web app in `apps/web` |
 | **Companion docs** | PRD (01), Data Model and API Reference (03), Security and Compliance (04), Operations (05) |
 
@@ -151,6 +151,12 @@ Steps inside `pipeline.run`:
    `Failed` with a reason.
 
 The lead and competitor pipelines run in parallel with the main run.
+
+## 4.1.1 Discovery evidence and provider budgets
+
+Serper finds candidates using the configured search country and language when supplied. The research worker checks bounded first-party evidence and applies required criteria before contact and optional signal enrichment. Qualified and review candidates are counted separately. The result summary carries counts and stable reason codes, while older requests retain their stored status and counts.
+
+Search and model calls reserve attempts durably before dispatch. The usage scope tracks attempts, successes, cached search responses, and reported tokens when available. Configurable monthly limits share the same reservations across an account. An interrupted run consumes its previous reservations when it resumes.
 
 ## 4.2 Durable job queue
 

@@ -65,7 +65,13 @@ export default function RequestDetails() {
   const personaOptions = useMemo(() => extractPersonaOptions(currentRequest?.icp_dimensions), [currentRequest?.icp_dimensions])
 
   const leads = useMemo(() => (data?.leads || []).map((lead, i) => ({ ...lead, _originalIndex: i })), [data])
-  const runState = deriveRunState(currentRequest?.status, leads.length)
+  const runRequest = {
+    ...currentRequest,
+    status: data?.status || currentRequest?.status,
+    result_summary: data?.result_summary ?? currentRequest?.result_summary,
+    failure_reason: data?.failure_reason ?? currentRequest?.failure_reason,
+  }
+  const runState = runRequest.result_summary?.outcome || deriveRunState(runRequest.status, leads.length)
   const running = runState === 'running'
 
   // Keep the list marks in step with the server copy of the request.
@@ -237,10 +243,10 @@ export default function RequestDetails() {
     content = (
       <Reveal>
         <RunHeader request={currentRequest} runState={runState} leads={leads} isDirect={isDirect} onEdit={goEdit} detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen(!detailsOpen)} />
-        <RunBanner runState={runState} request={currentRequest} leadCount={leads.length} onEdit={goEdit} />
+        <RunBanner runState={runState} request={runRequest} leadCount={leads.length} onEdit={goEdit} />
         {detailsOpen && !isDirect && <RunDetailsPanel icpDimensions={currentRequest.icp_dimensions} queries={data?.queries || []} onClose={() => setDetailsOpen(false)} />}
 
-        {runState !== 'failed' && (
+        {(runState !== 'failed' || leads.length > 0) && (
         <>
         <TabBar
           label="Results"

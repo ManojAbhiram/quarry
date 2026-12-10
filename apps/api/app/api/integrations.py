@@ -17,9 +17,6 @@ from app.crm import jobs as crm_jobs
 from app.crm.base import CrmError
 from app.crm.hubspot import AUTHORIZE_URL, OAUTH_SCOPES, TOKEN_URL, HubSpotConnector
 from app.crm.mapping import COMPANY_FIELDS, CONTACT_FIELDS, DEFAULT_MAPPING, MappingError
-from app.db.lead_lists import _attach_lead_ids
-from app.db.models import TABLES
-from app.teams import store as teams
 from app.teams.deps import Workspace, get_workspace, workspace_role
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -148,12 +145,10 @@ async def put_mapping(body: MappingBody, ws: Workspace = Depends(workspace_role(
 
 async def _readable_list(ws: Workspace, list_id: str) -> dict:
     """A list the caller owns, or one shared into the active organization. Otherwise 404."""
-    doc = await TABLES["lead_lists"].get(_id=list_id)
-    owned = doc and doc.get("user_id") == str(ws.user["_id"])
-    shared = doc and ws.org_id and await teams.is_shared_with_org(ws.org_id, "list", list_id)
-    if not (owned or shared):
+    doc = await service.readable_list(str(ws.user["_id"]), ws.org_id, list_id)
+    if doc is None:
         raise HTTPException(status_code=404, detail="List not found")
-    return (await _attach_lead_ids([doc]))[0]
+    return doc
 
 
 @router.post("/hubspot/push", status_code=202)

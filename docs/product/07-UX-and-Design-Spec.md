@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | Information architecture, screens, interaction rules, visual system and accessibility |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 
 ---
 
@@ -62,6 +62,10 @@ flowchart LR
 
 The sidebar is resizable and collapsible, hides its scrollbar while staying scrollable, and includes the workspace
 switcher. A help drawer gives in-context guidance.
+
+## Lead research feedback
+
+The intake editor displays required company criteria independently of preferences. The estimate panel shows the call ceiling and links to missing provider setup. The result header reports the number qualified and explains an empty, partial, or failed result. Review rows show qualification and accessible evidence labels. The Watch page reports coverage and scan timing. Outreach displays why a follow-up is on hold.
 
 # 3. Key screens
 

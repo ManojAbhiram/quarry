@@ -50,6 +50,9 @@ def build_lead_provenance(item: Mapping[str, Any], retrieved_at: str | None = No
         url = next((str(item[k]) for k in url_keys if _has_value(item.get(k)) and str(item[k]).startswith("http")), None)
         if url:
             out[field] = {"source_url": url, "retrieved_at": stamp, "method": method}
+    for field, entry in (item.get("provenance") or {}).items():
+        if isinstance(entry, dict):
+            out[field] = {"retrieved_at": stamp, **entry}
     return out
 
 

@@ -135,7 +135,7 @@ function ErasureTool({ onDone }) {
   }
 
   return (
-    <Section id="erasure" title="Erase a person" description="Remove matching research contacts, outreach records, and stored webhook copies from your Quarry account. The audit log records the action with a masked address." icon={Eraser} danger>
+    <Section id="erasure" title="Erase a person" description="Remove matching research contacts, outreach records, and stored webhook copies from your Quarry account. Use the audit entry to track follow-up for downloaded files, CRM records, and mailbox copies." icon={Eraser} danger>
       <form onSubmit={ask} noValidate className="space-y-4">
         <Field id="erase-email" label="Email address" type="email" className="sm:max-w-md" value={email} error={error} disabled={busy} onChange={(e) => { setEmail(e.target.value); setError(''); setResult(null) }} />
         <label className="flex items-center gap-2 text-sm text-ink">
@@ -148,6 +148,7 @@ function ErasureTool({ onDone }) {
         <p role="status" className="mt-4 rounded-md bg-ok-soft p-3 text-sm text-ok">
           Deleted {result.decision_makers_deleted} contact{result.decision_makers_deleted === 1 ? '' : 's'}, cleared the email from {result.leads_email_cleared} lead{result.leads_email_cleared === 1 ? '' : 's'}.
           {result.outreach_enrollments_deleted > 0 && ` Removed ${result.outreach_enrollments_deleted} outreach enrollment${result.outreach_enrollments_deleted === 1 ? '' : 's'} and the associated message history.`}
+          {result.audit_id && <span className="mt-1 block break-all text-xs">Audit reference {result.audit_id}</span>}
         </p>
       )}
       <ConfirmDialog open={confirm} destructive loading={busy} title="Erase this person’s data?" description={`Permanently erase matching records for ${email.trim()} from this Quarry account.`} confirmLabel="Erase" onConfirm={run} onCancel={() => setConfirm(false)} />

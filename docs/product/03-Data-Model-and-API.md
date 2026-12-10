@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | Low-level design: database tables, module map, endpoint catalogue, conventions |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 | **Source of truth** | The current code. When this document and the code disagree, the code wins; the interactive reference is the Swagger UI at `/docs` on a running API |
 
 ---
@@ -166,6 +166,12 @@ leads and employee sizes outside the ICP before saving. It never drops `enrichme
 | Headers | `List-Unsubscribe` (URL and mailto) and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` |
 | Footer | Unsubscribe link and sender postal address (`OUTREACH_POSTAL_ADDRESS`; a placeholder is used and flagged if unset) |
 | Tokens | Unsubscribe and tracking tokens are signed (HMAC) and purpose-bound |
+
+## Lead quality and usage additions
+
+Owned request status and results can include `result_summary` with `outcome`, `requested`, `accepted`, `needs_review`, `excluded`, and `reason_codes`. New provenance entries can include an evidence status and supporting excerpt. Legacy source links remain usable. ICP inputs accept optional required location and industry, plus two-letter search country and language codes. Usage estimates include the run ceiling, optional monthly remaining allowances, and saved-connection readiness. The sample endpoint records its own attempts.
+
+The lead waterfall endpoint accepts an optional `decision_maker_id` for owner-scoped research on one contact. Verification is associated with the checked address. Watch responses expose scan coverage and timing, and saved searches expose delivery status.
 
 # 5. API catalogue
 

@@ -1,8 +1,8 @@
 """Network edges for signals and alerts, behind swappable ports (tests assign fakes to `ports.<name>`)."""
 from __future__ import annotations
 
-import asyncio
 import json
+from dataclasses import dataclass
 from email.mime.text import MIMEText
 from typing import Protocol
 from urllib.parse import quote_plus
@@ -10,12 +10,18 @@ from urllib.parse import quote_plus
 import httpx
 
 from app.core.logger import logger
-from app.core.url_guard import safe_get
+from app.core.url_guard import GuardedAsyncClient, UnsafeResponseError, UnsafeURLError, check_response_size
 from app.integrations.webhooks import RealPoster
 
 
+@dataclass(frozen=True)
+class FetchedPage:
+    url: str
+    text: str
+
+
 class PageFetcher(Protocol):
-    async def get_html(self, url: str) -> str | None: ...
+    async def get_html(self, url: str) -> FetchedPage | str | None: ...
 
 
 class FeedFetcher(Protocol):
@@ -39,27 +45,34 @@ class SlackPoster(Protocol):
     async def post(self, url: str, body: bytes, headers: dict[str, str]) -> int: ...
 
 
-class RealPages:
-    async def get_html(self, url: str) -> str | None:
-        def fetch():
-            r = safe_get(url, timeout=12, headers={"User-Agent": "Mozilla/5.0 QuarryBot"})
-            return r.text if r.status_code == 200 else None
+async def _read_page(url: str) -> FetchedPage | None:
+    max_bytes = 1_048_576
+    try:
+        async with GuardedAsyncClient(timeout=12, follow_redirects=True) as client:
+            async with client.stream("GET", url, headers={"User-Agent": "QuarryBot", "Accept-Encoding": "identity"}) as response:
+                if response.status_code != 200:
+                    return None
+                check_response_size(response.headers, max_bytes)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > max_bytes:
+                        return None
+                    data.extend(chunk)
+                return FetchedPage(str(response.url), data.decode(response.encoding or "utf-8", errors="replace"))
+    except (httpx.HTTPError, UnsafeURLError, UnsafeResponseError) as exc:
+        logger.info("Watch source unavailable (%s)", type(exc).__name__)
+        return None
 
-        try:
-            return await asyncio.to_thread(fetch)
-        except Exception as exc:  # noqa: BLE001
-            logger.info("careers fetch failed for %s: %s", url, exc)
-            return None
+
+class RealPages:
+    async def get_html(self, url: str) -> FetchedPage | None:
+        return await _read_page(url)
 
 
 class RealFeeds:
     async def get_xml(self, url: str) -> str | None:
-        try:
-            async with httpx.AsyncClient(timeout=12, follow_redirects=True) as c:
-                r = await c.get(url, headers={"User-Agent": "QuarryBot"})
-                return r.text if r.status_code == 200 else None
-        except httpx.HTTPError:
-            return None
+        page = await _read_page(url)
+        return page.text if page else None
 
 
 _KEYWORDS = {
@@ -97,7 +110,7 @@ class LlmClassifier:
             if isinstance(labels, list) and len(labels) == len(items):
                 return [lb if lb in _KEYWORDS or lb == "other" else "other" for lb in map(str, labels)]
         except Exception as exc:  # noqa: BLE001
-            logger.info("news LLM classification failed, using keywords: %s", exc)
+            logger.info("News classifier unavailable, using keywords (%s)", type(exc).__name__)
         return [keyword_label(it["title"]) for it in items]
 
 

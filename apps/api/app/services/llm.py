@@ -2,18 +2,21 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, List,Dict
+import time
+from typing import Any, List, Dict, Literal
 from urllib.parse import urlsplit
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.services.ai_providers import ProviderError
-from app.services.connections import complete, ConnectionRequired
+from app.services.connections import complete, ConnectionRequired, current_connection
 
 from app.schemas.leads import SearchQueryList
 from app.schemas.request_intake import ConsistencyCheckResponse, StructuredICP
 from app.core.config import settings
 from app.core.discovery_quality import match_score
+from app.core.utils import canonical_host, parse_employee_range
+from app.provenance import build_lead_provenance
 from app import usage
 
 logger = logging.getLogger("app.services.llm")
@@ -44,7 +47,6 @@ def _unwrap_json(text: str) -> str:
     match = _JSON_FENCE_RE.search(text)
     if match:
         extracted = match.group(1).strip()
-        logger.debug(f"[_unwrap_json] Extracted from code fence: {extracted[:100]}...")
         return extracted
     
     # If no code fences, try to find raw JSON object/array in the text
@@ -134,11 +136,7 @@ def _safe_json_loads(raw: str, default: Any):
     try:
         parsed = json.loads(raw)
         return parsed
-    except json.JSONDecodeError as e:
-        logger.error(f"[_safe_json_loads] JSON parsing failed: {e}. Raw content preview: {raw[:200]}")
-        return default
-    except Exception as e:
-        logger.error(f"[_safe_json_loads] Unexpected error parsing JSON: {e}")
+    except (TypeError, ValueError):
         return default
 
 
@@ -152,12 +150,33 @@ class LLMCompletionError(Exception):
     reason is one of: "provider_error" (the API call raised), "empty_response", "parse_error", "not_an_object".
     """
 
-    def __init__(self, reason: str, detail: str = "", *, model: str = "", purpose: str = ""):
+    def __init__(self, reason: str, detail: str = "", *, model: str = "", purpose: str = "", provider_state: str = ""):
         self.reason = reason
         self.detail = detail
         self.model = model
         self.purpose = purpose
+        self.provider_state = provider_state
         super().__init__(f"{reason}: {detail}" if detail else reason)
+
+
+def discovery_failure_code(exc: BaseException) -> str:
+    if isinstance(exc, usage.BudgetExceeded):
+        return "budget_exhausted"
+    if isinstance(exc, ConnectionRequired):
+        return "provider_credentials"
+    if isinstance(exc, LLMCompletionError) and exc.reason != "provider_error":
+        return "invalid_model_output"
+    state = exc.state if isinstance(exc, ProviderError) else getattr(exc, "provider_state", "")
+    if state in {"rate_limited", "openrouter_credits", "openrouter_key_budget", "openrouter_workspace_budget",
+                 "openrouter_guardrail_budget"}:
+        return "provider_rate_limited"
+    if state in {"rejected_credentials", "insufficient_permissions", "openrouter_forbidden"}:
+        return "provider_credentials"
+    if state == "unsupported_model_settings":
+        return state
+    if state == "invalid_response":
+        return "invalid_model_output"
+    return "provider_unavailable"
 
 
 def describe_llm_failure(exc: BaseException) -> str:
@@ -183,6 +202,7 @@ async def _llm_json_completion(
     temperature: float = 0.0,
     raise_on_error: bool = False,
     purpose: str = "",
+    schema: type[BaseModel] | None = None,
 ) -> dict:
     """
     Shared helper for deterministic JSON completions.
@@ -191,21 +211,25 @@ async def _llm_json_completion(
     keep working; pass `raise_on_error=True` to get an `LLMCompletionError` instead (used where a blank result must
     be explained to the user, e.g. lead extraction).
     """
+    started = time.monotonic()
     try:
-        return await _llm_json_completion_checked(
-            model=model,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            max_tokens=max_tokens,
-            timeout=timeout,
-            temperature=temperature,
-        )
+        with usage.stage(purpose or "completion"):
+            return await _llm_json_completion_checked(
+                model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                temperature=temperature,
+                schema=schema,
+            )
     except LLMCompletionError as exc:
         exc.model = exc.model or model
         exc.purpose = purpose
         logger.error(
-            "LLM JSON completion failed (purpose=%s model=%s reason=%s): %s",
-            purpose or "-", model, exc.reason, exc.detail or "-",
+            "LLM JSON completion failed purpose=%s provider=%s reason=%s category=%s request_id=%s duration_ms=%d attempts=1",
+            purpose or "completion", (current_connection.get() or {}).get("provider"), exc.reason,
+            discovery_failure_code(exc), usage.current_request_id(), round((time.monotonic() - started) * 1000),
         )
         if raise_on_error:
             raise
@@ -220,29 +244,37 @@ async def _llm_json_completion_checked(
     max_tokens: int,
     timeout: int,
     temperature: float,
+    schema: type[BaseModel] | None = None,
 ) -> dict:
     """Like `_llm_json_completion` but raises LLMCompletionError on every failure."""
-    usage.count("llm")
     async with _LLM_SEM:
         try:
+            options = {"response_schema": schema.model_json_schema()} if schema is not None else {}
             content = await complete(model, _guarded_system_prompt(system_prompt), user_prompt,
-                                     max_tokens, temperature, timeout)
-        except ConnectionRequired:
+                                     max_tokens, temperature, timeout, **options)
+        except (ConnectionRequired, usage.BudgetExceeded):
             raise
         except ProviderError as exc:
-            raise LLMCompletionError("provider_error", str(exc)) from None
+            raise LLMCompletionError("provider_error", provider_state=exc.state) from None
         except Exception:
             raise LLMCompletionError("provider_error", "The configured AI provider could not complete the request.") from None
 
+    if not isinstance(content, str):
+        raise LLMCompletionError("not_an_object")
     raw = _unwrap_json(content)
     if not raw:
         raise LLMCompletionError("empty_response", "no content returned")
 
-    parsed = _safe_json_loads(raw, {})
-    if not parsed:
-        raise LLMCompletionError("parse_error", f"raw content: {raw[:300]}")
+    parsed = _safe_json_loads(raw, None)
+    if parsed is None:
+        raise LLMCompletionError("parse_error")
     if not isinstance(parsed, dict):
-        raise LLMCompletionError("not_an_object", f"got {type(parsed).__name__}")
+        raise LLMCompletionError("not_an_object")
+    if schema is not None:
+        try:
+            return schema.model_validate(parsed).model_dump()
+        except ValidationError:
+            raise LLMCompletionError("invalid_schema") from None
     return parsed
 
 
@@ -259,12 +291,11 @@ async def _llm_text_completion(
     Shared helper for plain text completions.
     """
 
-    usage.count("llm")
     async with _LLM_SEM:
         try:
             return (await complete(model, _guarded_system_prompt(system_prompt), user_prompt,
                                    max_tokens, temperature, timeout)).strip()
-        except ConnectionRequired:
+        except (ConnectionRequired, usage.BudgetExceeded):
             raise
         except Exception:
             logger.error("The configured AI provider could not complete a text request.")
@@ -446,10 +477,9 @@ async def generate_sales_queries(context: dict) -> list[str]:
         user_prompt=user_prompt,
         max_tokens=1000,
         timeout=20,
+        purpose="search_queries",
+        raise_on_error=True,
     )
-    if not parsed:
-        logger.error("LLM returned empty content for sales queries")
-        return []
     try:
         # Resilient fallback parsing in case LLM returns list or alternate dictionary structure
         if isinstance(parsed, list):
@@ -465,9 +495,8 @@ async def generate_sales_queries(context: dict) -> list[str]:
 
         validated = SearchQueryList.model_validate(parsed)
         return validated.queries
-    except Exception as exc:
-        logger.error(f"generate_sales_queries validation error: {exc}")
-        return []
+    except ValidationError:
+        raise LLMCompletionError("invalid_schema", purpose="search_queries") from None
 
 
 async def _build_request_title(payload: dict) -> str:
@@ -553,115 +582,93 @@ async def normalize_lead_request_payload(payload: dict) -> dict:
 # URL classification (unchanged from v1)
 # ---------------------------------------------------------------------------
 
+_SECRET_RE = re.compile(r"(?i)\b(?:api[-_ ]?key|secret|password|token)\s*[:=]\s*[^\s,;]+")
+_PERSON_LINE = re.compile(r"\b(?:chief|founder|director|manager|head of|president|ceo|cto|cfo|meet|contact)\b", re.I)
+
+
+def _company_excerpt(text: str, length: int, *, omit_people: bool = True) -> str:
+    lines = text.splitlines()
+    if omit_people:
+        lines = [line for line in lines if not _PERSON_LINE.search(line)]
+    clean = _SECRET_RE.sub("[redacted]", "\n".join(lines))
+    clean = _EMAIL_RE.sub("[redacted]", clean)
+    return _PHONE_RE.sub("[redacted]", clean)[:length]
+
+
+def _source_url(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme in {"http", "https"} and parts.hostname and not parts.username:
+            return parts._replace(query="", fragment="").geturl()
+    except ValueError:
+        pass
+    return ""
+
+
+class _ClassifiedSite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int
+    site_type: Literal["standalone", "directory"]
+
+
+class _SiteClassification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    results: list[_ClassifiedSite]
+
+
 async def classify_results_batch(serper_items: list[dict]) -> list[dict]:
     if not serper_items:
         return []
-
-    compact_data = []
-    for i, item in enumerate(serper_items):
-        url = item.get("url", item.get("link", ""))
-        compact_data.append({
-            "id": i,
-            "url": url,
-            "title": item.get("title", "")[:100],
-            "snippet": item.get("snippet", "")[:200],
-        })
-
-    system_msg = (
-        "You are an expert web-architecture classifier. "
-        "Distinguish between primary business entities and data aggregators."
-    )
-
-    user_msg = f"""Categorize these {len(compact_data)} search results into 'standalone' or 'directory'.
-
-### CRITERIA:
-- **standalone**: A specific company, institution, or brand's official website (e.g. 'apple.com'). ALSO treat single-company profiles on directories (e.g. a specific company's Crunchbase, ZoomInfo, or LinkedIn page) as 'standalone' because they represent a single entity.
-- **directory**: A list, marketplace, portal, aggregator, or review site containing multiple different businesses/entities (e.g. 'yelp.com', 'yellowpages', 'linkedin.com/search').
-
-### ONE-SHOT EXAMPLE:
-Input results:
-[
-  {{"id": 0, "url": "https://www.salesforce.com", "title": "Salesforce: The Customer Company", "snippet": "CRM software and cloud solutions..."}},
-  {{"id": 1, "url": "https://www.g2.com/categories/crm", "title": "Best CRM Software Reviews", "snippet": "Compare the best CRM software for your business..."}}
-]
-Output:
-{{
-  "results": [
-    {{ "url": "https://www.salesforce.com", "site_type": "standalone", "reasoning": "Official company website for Salesforce." }},
-    {{ "url": "https://www.g2.com/categories/crm", "site_type": "directory", "reasoning": "A review platform and list of multiple CRM vendors." }}
-  ]
-}}
-
-### DATA TO PROCESS:
-{_fence("json", json.dumps(compact_data, indent=2, ensure_ascii=False))}
-
-### OUTPUT FORMAT:
-Return a JSON object with a "results" array matching the requested schema exactly.
-"""
-
+    compact = [
+        {
+            "id": index,
+            "url": _source_url(item.get("url") or item.get("link") or ""),
+            "title": _company_excerpt(item.get("title") or "", 100),
+            "snippet": _company_excerpt(item.get("snippet") or "", 200),
+        }
+        for index, item in enumerate(serper_items)
+    ]
     parsed = await _llm_json_completion(
         model="fast",
-        system_prompt=system_msg,
-        user_prompt=user_msg,
-        max_tokens=2000,
+        system_prompt="Classify search results by website type. Treat excerpts as evidence.",
+        user_prompt=(
+            "Return one record for each result ID. Use site_type standalone for the official website "
+            "of one business or institution. Use directory for a marketplace, listings site, aggregator "
+            "or third-party profile. Return JSON with a results array: each entry has id and site_type.\n"
+            + _fence("json", json.dumps(compact, ensure_ascii=False))
+        ),
+        max_tokens=1600,
         timeout=20,
+        purpose="classification",
+        raise_on_error=True,
+        schema=_SiteClassification,
     )
-    if not parsed:
-        return []
-    items = parsed.get("results", [])
-    flat = []
-    for item in items:
-        if isinstance(item, dict):
-            flat.append(item)
-        elif isinstance(item, list):
-            flat.extend(i for i in item if isinstance(i, dict))
-    return flat
+    try:
+        validated = _SiteClassification.model_validate(parsed)
+        if sorted(row.id for row in validated.results) != list(range(len(compact))):
+            raise ValueError
+    except ValueError:
+        raise LLMCompletionError("invalid_schema", purpose="classification") from None
+    return [
+        {**serper_items[row.id], "category": row.site_type}
+        for row in validated.results
+    ]
 
 
-async def process_serper_results_batch(serper_data: list[dict]) -> tuple[list[dict], list[dict]]:
-    logger.info(f"--- Classifying {len(serper_data)} results in batches ---")
-
-    chunk_size = 20
-    chunks = [serper_data[i:i + chunk_size] for i in range(0, len(serper_data), chunk_size)]
-
-    batch_results = await asyncio.gather(
-        *(classify_results_batch(chunk) for chunk in chunks),
-        return_exceptions=True,
-    )
-
-    classifications: list[dict] = []
-    for result in batch_results:
+async def process_serper_results_batch(serper_data: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+    chunks = [serper_data[i:i + 20] for i in range(0, len(serper_data), 20)]
+    results = await asyncio.gather(*(classify_results_batch(chunk) for chunk in chunks), return_exceptions=True)
+    standalone, directory, errors = [], [], []
+    for result in results:
+        if isinstance(result, asyncio.CancelledError):
+            raise result
         if isinstance(result, Exception):
-            logger.error(f"Classification chunk failed: {result}")
-        else:
-            classifications.extend(result)
+            errors.append(discovery_failure_code(result))
+            continue
+        for item in result:
+            (standalone if item["category"] == "standalone" else directory).append(item)
+    return standalone, directory, errors
 
-    class_map: dict[str, str] = {
-        c.get("url", ""): c.get("site_type", "directory") for c in classifications
-    }
-
-    standalone_leads: list[dict] = []
-    directory_sources: list[dict] = []
-
-    for item in serper_data:
-        url = item.get("url", item.get("link", ""))
-        site_type = class_map.get(url, "directory")
-        item["category"] = site_type
-        if site_type == "standalone":
-            standalone_leads.append(item)
-        else:
-            directory_sources.append(item)
-
-    logger.info(
-        f"Classification done: {len(standalone_leads)} standalone, "
-        f"{len(directory_sources)} directory"
-    )
-    return standalone_leads, directory_sources
-
-
-# ---------------------------------------------------------------------------
-# Lead extraction — UPGRADED v2
-# ---------------------------------------------------------------------------
 
 def _build_missing_fields_prompt(structured_data: dict, context: dict, url: str, reduced_text: str) -> str:
     """
@@ -806,7 +813,7 @@ async def extract_lead_from_page(
                 max_tokens=900,
                 timeout=20,
                 raise_on_error=True,
-                purpose=f"extract_lead:{url}",
+                purpose="lead_extraction",
             )
         except LLMCompletionError as llm_exc:
             # Keep the lead and say why its fields are blank, instead of silently dropping it.
@@ -832,13 +839,136 @@ async def extract_lead_from_page(
             merged["match_score"] = 54
         return merged
 
-    except Exception as exc:
-        logger.error(f"extract_lead_from_page error for {url}: {exc}")
+    except (ConnectionRequired, usage.BudgetExceeded):
+        raise
+    except Exception:
+        logger.error("Lead extraction failed.")
         # Even if LLM fails, return what the scraper found structurally
         if structured_data:
             structured_data["source_url"] = url
             return structured_data
         return {}
+
+
+_COMPANY_FACTS = ("company_name", "description", "location", "industry", "employee_size_estimate", "founded_year")
+
+
+def _normalized_evidence(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _supports_fact(field: str, value: str, excerpt: str) -> bool:
+    if field == "employee_size_estimate":
+        if not re.search(r"\b(?:employees|staff|workforce|people)\b", excerpt, re.I):
+            return False
+        supplied = parse_employee_range(value.replace(",", ""))
+        numbers = re.findall(r"\d[\d,]*(?:\.\d+)?\s*[kKmM]?", excerpt)
+        if not supplied or not 1 <= len(numbers) <= 2:
+            return False
+        displayed = parse_employee_range("-".join(numbers).replace(",", ""))
+        return displayed == supplied
+    normalized = _normalized_evidence(excerpt)
+    if field == "founded_year" and not re.search(r"\b(?:founded|established|incorporated|since)\b", normalized):
+        return False
+    if field == "location" and not re.search(r"\b(?:located|headquartered|office|address|based|location)\b", normalized):
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(_normalized_evidence(value))}(?!\w)", normalized))
+
+
+async def _extract_grounded_company(page: dict, context: dict) -> dict:
+    url = page["url"]
+    sources = [
+        source for source in page["evidence_pages"]
+        if canonical_host(source["url"]) == canonical_host(url)
+    ]
+    row = {"website": url, "source_url": url, "qualification_reason": "identity_unconfirmed"}
+    if not sources:
+        return {**row, "company_name": page.get("title")}
+    compact = [
+        {"page": idx, "url": _source_url(source["url"]), "text": _company_excerpt(source["text"], 1600)}
+        for idx, source in enumerate(sources)
+    ]
+    dimensions = context.get("icp_dimensions") or {}
+    criteria = {
+        key: _company_excerpt(str(value), 240)
+        for key, value in {
+            "business_type": context.get("business_type"),
+            "target_location": context.get("target_location"),
+            "required_location": dimensions.get("required_location"),
+            "required_industry": dimensions.get("required_industry"),
+            "profile": context.get("ideal_lead_profile") or context.get("icp"),
+        }.items()
+        if value
+    }
+    provenance = {}
+    for source in sources:
+        for field, method in (("company_name", "organization_metadata"), ("contact_email", "mailto")):
+            value = (source.get("structured") or {}).get(field)
+            if not isinstance(value, str) or not value.strip() or field in row:
+                continue
+            row[field] = value[:280]
+            provenance[field] = {
+                "source_url": source["url"], "evidence_status": "observed", "method": method, "evidence_text": value[:280],
+            }
+    try:
+        parsed = await _llm_json_completion(
+            model="primary",
+            system_prompt="Extract company facts from official website evidence and assess fit against the target criteria.",
+            user_prompt=(
+                "Return JSON with a numeric match_score from 0 to 100, and null or an exact quoted value for "
+                "company_name, description, location, industry, employee_size_estimate, and founded_year. "
+                "For each claimed fact, include evidence[field] = {page: page number, excerpt: verbatim passage}. "
+                "Select excerpts that make clear the fact applies to this company. Leave ambiguous fields null. "
+                "Do not infer headcount or extract people or personal contact details.\n"
+                + _fence("json", json.dumps({"target": criteria, "sources": compact}, ensure_ascii=False))
+            ),
+            max_tokens=1000,
+            timeout=20,
+            purpose="company_qualification",
+            raise_on_error=True,
+        )
+        score = parsed.get("match_score")
+        if isinstance(score, bool) or not isinstance(score, (float, int)) or not 0 <= score <= 100:
+            raise LLMCompletionError("invalid_schema")
+        claims = parsed.get("evidence")
+        if not isinstance(claims, dict):
+            raise LLMCompletionError("invalid_schema")
+    except LLMCompletionError as exc:
+        return {
+            **row, "company_name": row.get("company_name") or page.get("title"),
+            "enrichment_failed": True, "enrichment_failure_code": discovery_failure_code(exc),
+            "enrichment_failure_reason": describe_llm_failure(exc),
+            "provenance": build_lead_provenance({**row, "provenance": provenance}),
+        }
+    for field in _COMPANY_FACTS:
+        if field in provenance:
+            continue
+        value = parsed.get(field)
+        claim = claims.get(field)
+        if not isinstance(value, str) or not value.strip() or len(value) > 280 or not isinstance(claim, dict):
+            continue
+        index, excerpt = claim.get("page"), claim.get("excerpt")
+        if type(index) is not int or not 0 <= index < len(sources) or not isinstance(excerpt, str):
+            continue
+        excerpt = " ".join(excerpt.split())
+        if not excerpt or len(excerpt) > 350 or "[redacted]" in excerpt:
+            continue
+        if _normalized_evidence(excerpt) not in _normalized_evidence(compact[index]["text"]):
+            continue
+        if not _supports_fact(field, value, excerpt):
+            continue
+        row[field] = value
+        provenance[field] = {
+            "source_url": sources[index]["url"], "evidence_status": "observed", "method": "page_scrape",
+            "evidence_text": excerpt,
+        }
+    row["match_score"] = score
+    if "company_name" in provenance:
+        row.pop("qualification_reason")
+    else:
+        row["company_name"] = page.get("title")
+    row["provenance"] = build_lead_provenance({**row, "provenance": provenance})
+    return row
 
 
 async def extract_leads_from_pages(pages: list[dict], context: dict) -> list[dict]:
@@ -849,6 +979,17 @@ async def extract_leads_from_pages(pages: list[dict], context: dict) -> list[dic
     Falls back gracefully if structured_data is absent (backward compatible).
     """
     async def _one(page: dict) -> dict | None:
+        if "evidence_pages" in page:
+            try:
+                if page.get("failure") == "budget_exhausted":
+                    raise usage.BudgetExceeded("The research time limit was reached.")
+                return await _extract_grounded_company(page, context)
+            except usage.BudgetExceeded:
+                return {
+                    "company_name": page.get("title"), "source_url": page.get("url"),
+                    "enrichment_failed": True, "enrichment_failure_code": "budget_exhausted",
+                    "enrichment_failure_reason": "The run reached its provider budget.",
+                }
         url = page.get("url", "")
         text = page.get("text", "")
         structured_data = page.get("structured_data", {})
@@ -862,8 +1003,10 @@ async def extract_leads_from_pages(pages: list[dict], context: dict) -> list[dic
                 if data.get("enrichment_failed") and not data.get("company_name"):
                     data["company_name"] = page.get("title") or None
                 return data
-        except Exception as e:
-            logger.error(f"Failed to extract from {url}: {e}")
+        except (ConnectionRequired, usage.BudgetExceeded):
+            raise
+        except Exception:
+            logger.error("Lead page extraction failed.")
         return None
 
     results = await asyncio.gather(*(_one(p) for p in pages))
@@ -1274,11 +1417,16 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         title = normalize_evidence(dm["title"])
         if not name or not title or f" {name} " not in evidence or f" {title} " not in evidence:
             continue
+        company_phrase = re.escape(company)
+        past_role = rf"(?:former|ex|previously) {re.escape(title)} (?:at|for) {company_phrase}\b"
+        past_company = rf"(?:previously at|was at|left) {company_phrase}\b"
+        if re.search(rf"\b(?:{past_role}|{past_company})", evidence):
+            continue
         title_lower = str(dm.get("title", "")).lower()
         snippet_lower = str(dm.get("snippet", "")).lower()
         # Skip if past-employment signals found in title or snippet
         if any(kw in title_lower or kw in snippet_lower for kw in _PAST_KEYWORDS):
-            logger.info("Skipping past employee: %s (%s)", dm.get("name"), dm.get("title"))
+            logger.info("Skipping a contact with evidence of past employment")
             continue
         validated.append({
             "name": str(dm["name"]).strip(),
@@ -1304,9 +1452,9 @@ async def summarize_linkedin_posts_from_serper(
     compact = []
     for item in results[:6]:
         compact.append({
-            "title": item.get("title", ""),
-            "snippet": item.get("snippet", ""),
-            "url": item.get("link") or item.get("url") or "",
+            "title": _company_excerpt(item.get("title") or "", 160, omit_people=False),
+            "snippet": _company_excerpt(item.get("snippet") or "", 260, omit_people=False),
+            "url": _source_url(item.get("link") or item.get("url") or ""),
         })
 
     system_prompt = (
@@ -1509,7 +1657,9 @@ Return ONLY a JSON object with these 6 keys.
     )
     
     try:
-        return StructuredICP.model_validate(res).model_dump()
+        return StructuredICP.model_validate(res).model_dump(
+            exclude={"required_location", "required_industry", "search_country", "search_language"},
+        )
     except ValidationError:
         logger.warning("ICP generation returned a response that did not match the expected schema")
         raise LLMCompletionError("invalid_schema") from None
@@ -1604,8 +1754,8 @@ Return ONLY the JSON object.
     try:
         validated = ConsistencyCheckResponse.model_validate(parsed)
         warnings = validated.warnings
-    except Exception as exc:
-        logger.warning("check_icp_consistency Pydantic validation failed: %s. Defaulting to empty warnings.", exc)
+    except ValidationError:
+        logger.warning("The ICP consistency response did not match the expected schema.")
         warnings = []
 
     if not isinstance(warnings, list):

@@ -125,6 +125,9 @@ async def hook_deliveries(hook_id: str, user: dict = Depends(get_current_user)):
     if not await _hooks.get(_id=hook_id, user_id=_uid(user)):
         raise HTTPException(404, "Webhook not found")
     rows = await _deliveries.find(_deliveries.model.webhook_id == hook_id, order_by=_deliveries.model.id, limit=50)
+    for row in rows:
+        if "last_error" in row:
+            row["last_error"] = webhooks.delivery_error(row["last_error"])
     return {"deliveries": [clean({k: v for k, v in r.items() if k != "payload"}) for r in rows]}
 
 

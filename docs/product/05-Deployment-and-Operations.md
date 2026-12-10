@@ -6,7 +6,7 @@
 |---|---|
 | **Document** | How to build, configure, deploy, run, back up, upgrade and troubleshoot Quarry |
 | **Document revision** | 1.2 |
-| **Last reviewed** | 2026-12-09 |
+| **Last reviewed** | 2026-12-10 |
 | **Audience** | Service operators and maintainers |
 
 ---
@@ -119,6 +119,12 @@ SQLite in WAL mode is safe to copy only with the right method.
 least once before relying on backups.
 
 **Schedule.** Configure a daily host job that creates a dated snapshot and copies it to encrypted storage outside the volume. Set the backup retention policy and have the scheduler report failures. Rehearse restoration on a separate volume and reapply erasures recorded after the snapshot date.
+
+## Restore and replay rehearsal
+
+Restore to a separate SQLite volume with jobs, outreach, webhook delivery and watches stopped. Inspect the database with the operator status command. Reapply verified post-snapshot erasures and suppressions using the normal application paths, then inspect pending work before allowing workers to start. The local restore test covers a person's pending delivery and enrollment and a removed account's queued job.
+
+Research ceilings can be configured with `MAX_LEADS_TO_PROCESS`, `MAX_SEARCH_CALLS_PER_RUN`, `MAX_LLM_CALLS_PER_RUN`, `MAX_ESTIMATED_INPUT_TOKENS_PER_RUN`, and `MAX_RUN_SECONDS`. Optional `MAX_MONTHLY_SEARCH_CALLS_PER_USER` and `MAX_MONTHLY_LLM_CALLS_PER_USER` default to zero for unlimited monthly calls. The per-run limits apply independently.
 
 # 8. Scheduled work
 

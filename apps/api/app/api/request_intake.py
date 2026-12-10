@@ -16,6 +16,7 @@ from app.schemas.request_intake import (
     SuggestChipRequest,
     SuggestChipResponse,
 )
+from app.services import serper
 from app.services.auth import get_current_user
 from app.services.connections import bind_owner, require_connection
 import app.services.request_intake_service as svc
@@ -42,13 +43,20 @@ async def run_parallel_pipelines(
 ) -> None:
     """Run lead generation and competitor pipelines in true parallel."""
     logger.info("Starting parallel pipelines for request_id=%s", request_id)
+    dimensions = pipeline_payload.get("icp_dimensions") or {}
+
+    async def competitors():
+        with usage.stage("competitors"):
+            await competitor_svc.run_competitor_pipeline(request_id, product_desc, user_id)
+
     try:
-        async with usage.tracked(user_id, request_id):
-            await asyncio.gather(
-                run_pipeline_background(request_id, pipeline_payload, user_id),
-                competitor_svc.run_competitor_pipeline(request_id, product_desc, user_id),
-                return_exceptions=True,
-            )
+        with serper.search_location(dimensions.get("search_country"), dimensions.get("search_language")):
+            async with usage.tracked(user_id, request_id):
+                await asyncio.gather(
+                    run_pipeline_background(request_id, pipeline_payload, user_id),
+                    competitors(),
+                    return_exceptions=True,
+                )
         logger.info("Parallel pipelines completed for request_id=%s", request_id)
     except Exception as exc:
         logger.error("Parallel pipelines failed for request_id=%s: %s", request_id, exc, exc_info=True)
@@ -105,7 +113,8 @@ async def suggest_chip_endpoint(
     return SuggestChipResponse(suggestion=suggestion)
 
 
-@router.post("/generate-icp", response_model=StructuredICP)
+@router.post("/generate-icp", response_model=StructuredICP,
+             response_model_exclude={"required_location", "required_industry", "search_country", "search_language"})
 async def generate_icp_endpoint(
     body: ProductIntakeForm,
     request_id: Optional[str] = None,

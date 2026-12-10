@@ -1,6 +1,9 @@
 """Erase owner-scoped research, enrollments, messages and webhook copies by email."""
 from __future__ import annotations
 
+import re
+from urllib.parse import unquote
+
 from sqlalchemy import delete, func, select
 
 from app import suppression
@@ -13,11 +16,34 @@ _LEAD_EMAIL_FIELDS = {
     "email": None, "email_status": None, "email_checked_at": None, "email_status_reason": None,
     "email_catch_all": None, "email_verified": None, "email_confidence": None,
     "email_verify_method": None, "email_verify_reason": None,
+    "email_verified_address": None, "email_verification_provider": None,
+    "email_type": None, "email_source": None, "email_source_url": None, "email_observed_at": None,
+    "email_finder_confidence": None,
 }
 
 
 def _matches_email(doc: dict, email: str) -> bool:
     return any(str(doc.get(field) or "").strip().lower() == email for field in ("email", "contact_email"))
+
+
+def _without_email_evidence(data: dict, address: re.Pattern) -> dict:
+    provenance = data.get("provenance")
+    if not isinstance(provenance, dict):
+        return data
+    remaining = {
+        field: entry for field, entry in provenance.items()
+        if not isinstance(entry, dict) or not any(
+            address.search(unquote(value)) for key in ("source_url", "evidence_text")
+            if isinstance(value := entry.get(key), str)
+        )
+    }
+    return {**data, "provenance": remaining} if len(remaining) < len(provenance) else data
+
+
+def _clear_email_check(data: dict, email: str) -> dict:
+    if str(data.get("email_verified_address") or "").strip().lower() != email:
+        return data
+    return {**data, **{field: None for field in _LEAD_EMAIL_FIELDS if field != "email"}}
 
 
 async def _erase_outreach(s, owner_id: str, email: str) -> tuple[int, int]:
@@ -59,6 +85,7 @@ async def erase_person_by_email(owner_id: str, email: str, actor_id: str | None 
     if kind != "email":
         raise ValueError("Enter the person's full email address.")
     owner_id = str(owner_id)
+    address = re.compile(rf"(?<![\w.+-]){re.escape(value)}(?![\w-]|\.[\w])", re.IGNORECASE)
 
     async with _engine.session() as s, s.begin():
         lead_rows = (await s.execute(select(Lead).where(Lead.user_id == owner_id))).scalars().all()
@@ -66,7 +93,14 @@ async def erase_person_by_email(owner_id: str, email: str, actor_id: str | None 
         dm_ids: list[str] = []
         if lead_ids:
             dms = (await s.execute(select(DecisionMaker).where(DecisionMaker.lead_id.in_(lead_ids)))).scalars().all()
-            dm_ids = [d.id for d in dms if _matches_email(d.data or {}, value)]
+            for dm in dms:
+                data = dm.data or {}
+                if _matches_email(data, value):
+                    dm_ids.append(dm.id)
+                else:
+                    clean = _clear_email_check(_without_email_evidence(data, address), value)
+                    if clean != data:
+                        dm.data = clean
         if dm_ids:
             await s.execute(delete(DecisionMaker).where(DecisionMaker.id.in_(dm_ids)))
 
@@ -74,14 +108,16 @@ async def erase_person_by_email(owner_id: str, email: str, actor_id: str | None 
         embedded_contacts_deleted = 0
         cleared_lead_ids: list[str] = []
         for row in lead_rows:
-            data = dict(row.data or {})
+            old = row.data or {}
+            data = _clear_email_check(_without_email_evidence(old, address), value).copy()
             embedded = data.get("decision_makers") or []
             remaining = [dm for dm in embedded if not _matches_email(dm, value)]
             if len(remaining) < len(embedded):
                 data["decision_makers"] = remaining
                 embedded_contacts_deleted += len(embedded) - len(remaining)
-                row.data = data.copy()
             if not _matches_email(data, value):
+                if data != old:
+                    row.data = data
                 continue
             if _matches_email({"email": data.get("email")}, value):
                 data.update(_LEAD_EMAIL_FIELDS)
@@ -98,9 +134,19 @@ async def erase_person_by_email(owner_id: str, email: str, actor_id: str | None 
             leads_cleared += 1
 
         enrichments_cleared = 0
-        if cleared_lead_ids:
-            for enr in (await s.execute(select(LeadEnrichment).where(LeadEnrichment.lead_id.in_(cleared_lead_ids)))).scalars():
-                enr.data = {**(enr.data or {}), "contact_name": None, "contact_title": None}
+        cleared = set(cleared_lead_ids)
+        owned_enrichments = select(LeadEnrichment).join(Lead, Lead.id == LeadEnrichment.lead_id).where(Lead.user_id == owner_id)
+        for enr in await s.scalars(owned_enrichments):
+            old = enr.data or {}
+            clean = _clear_email_check(_without_email_evidence(old, address), value)
+            if enr.lead_id in cleared or _matches_email(clean, value):
+                clean = {**clean, "contact_name": None, "contact_title": None}
+                if _matches_email({"email": clean.get("email")}, value):
+                    clean.update(_LEAD_EMAIL_FIELDS)
+                if _matches_email({"email": clean.get("contact_email")}, value):
+                    clean["contact_email"] = None
+            if clean != old:
+                enr.data = clean
                 enrichments_cleared += 1
 
         enrollments, messages = await _erase_outreach(s, owner_id, value)
