@@ -38,7 +38,12 @@ async def test_readiness_checks_the_initialized_database(db):
 
 
 def test_deploy_files_exist():
-    for p in ("apps/api/Dockerfile", "apps/web/Dockerfile", "docker-compose.yml", "DEPLOYMENT.md"):
+    for p in (
+        "apps/api/Dockerfile",
+        "apps/web/Dockerfile",
+        "docker-compose.yml",
+        "docs/product/05-Deployment-and-Operations.md",
+    ):
         assert (ROOT / p).is_file(), p
 
 

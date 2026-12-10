@@ -4,7 +4,7 @@ FastAPI backend for Quarry, an AI-assisted B2B lead generation tool. A user desc
 generates search queries, discovers and scrapes candidate companies, enriches them with an LLM, scores them, finds
 decision makers and competitors, and exposes everything over REST (plus a server-sent-events status stream).
 
-Design docs: [`HLD.md`](HLD.md) (architecture) and [`LLD.md`](LLD.md) (modules, data model, flows).
+See the [System Design](../../docs/product/02-System-Design.md) for architecture and request flows, and the [Data Model and API reference](../../docs/product/03-Data-Model-and-API.md) for modules, storage, and endpoints.
 
 ## Quick start
 
@@ -13,12 +13,12 @@ server is needed.
 
 ```bash
 cd apps/api
-cp .env.example .env            # set SECRET_KEY, SERPER_API_KEY and at least one LLM provider key
+cp .env.example .env            # set SECRET_KEY
 uv sync                         # or: pip install -r requirements.txt -r requirements-dev.txt
 uv run uvicorn app.main:app --reload     # http://localhost:8000  (Swagger UI at /docs)
 ```
 
-The server refuses to start without `SECRET_KEY` and `SERPER_API_KEY`.
+The server requires `SECRET_KEY`. Each user configures their Serper key, AI provider key, and selected model in Account settings before running research.
 
 ## Checks
 
