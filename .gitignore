@@ -13,6 +13,10 @@ __pycache__/
 !.env.example
 !.env.production.example
 
+# Host-specific Compose and nginx configuration for Oracle Cloud
+/compose.override.yaml
+/nginx.oci.conf
+
 # Build output
 dist/
 build/
