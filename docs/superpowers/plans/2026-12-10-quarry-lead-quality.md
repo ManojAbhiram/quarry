@@ -171,6 +171,16 @@ Each table cell is one query. Submit the same text and top-10 limit to both prov
 
 Record case ID, query group, locale, provider, result rank, canonical domain, official evidence URL, disposition, reviewer minutes, latency, billable calls, and any locale or result-limit discrepancy. Review canonical-domain matches and source quality before unblinding the provider. For local seed comparison, take the first accepted headquarters and branch from the labelled set and add a duplicate brand record. Replay the same confirmed domains at each later stage while substituting only that stage's provider. Compare contact accuracy from reviewed official role evidence and record address eligibility separately from addresses found.
 
+From `apps/api`, prepare all cases without sending any requests.
+
+```powershell
+python -m app.search_trial ../../docs/superpowers/plans/2026-12-10-quarry-lead-quality.md --as-of 2026-12-10
+```
+
+For a live pilot, confirm that both accounts have usable credits and can retain result links for review. Supply `SERPER_API_KEY` and `EXA_API_KEY` through the environment or the untracked API env file. Add `--execute --limit 1 --output <new-directory>` to run one pair. Omit the limit to run all 48 pairs in a new directory. Serper receives the market and English language parameters. Exa receives the market via `userLocation` and uses the same English query text. The tool stops on the first failed call and preserves completed attempts. Share only `review.csv` with reviewers. Keep `provider-key.json` until they finish, then join the labels with `attempts.jsonl` and use provider statements for charged usage. Source labels are unrelated to the paid provider account credentials.
+
+The synthetic stage baseline uses `apps/api/tests/fixtures/lead_quality_places.json` for the headquarters, branch, duplicate brand, and same-name company. The named-contact baseline uses the same accepted domain for profile-role validation and selected-contact verification. The printed fixture result includes search and model attempts, time to the saved accepted row, end-to-end stage duration, first-party coverage, and found versus eligible addresses. Real-world precision and cost still require the measured pilot.
+
 ## Task 8 — Improve setup readiness, intake criteria, and sample runs
 
 **Files** `apps/api/app/api/connections.py`, `apps/api/app/api/usage.py`, `apps/api/app/schemas/request_intake.py`, `apps/api/app/usage.py`, `apps/web/src/pages/profile/AIConnectionSettings.jsx`, `apps/web/src/pages/NewRequest.jsx`, and `apps/web/src/components/CostAndUsage.test.jsx`. Extend `apps/api/tests/phase2/test_usage_cost.py`, `apps/api/tests/test_connection_entrypoints.py`, `apps/web/src/pages/profile/AIConnectionSettings.test.jsx`, and `apps/web/src/pages/NewRequest.test.jsx`. Follow the existing [provider metadata policy](../../provider-metadata-policy.md).

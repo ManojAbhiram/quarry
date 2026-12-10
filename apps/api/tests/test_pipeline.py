@@ -132,7 +132,11 @@ async def test_classifier_rate_limit_is_a_failed_run(request_row, monkeypatch):
     }
 
 
-async def test_partial_run_persists_lead_and_search_failure(request_row, monkeypatch):
+@pytest.mark.parametrize(("status", "message"), [
+    (429, "Too many requests"),
+    (400, "Not enough credits. Please add credits."),
+])
+async def test_partial_run_persists_lead_and_search_failure(request_row, monkeypatch, status, message):
     import httpx
 
     fetch_all = svc._fetch_all_serper_results
@@ -143,7 +147,8 @@ async def test_partial_run_persists_lead_and_search_failure(request_row, monkeyp
         if query == "q1":
             return {"organic": [{"link": "https://acme.test", "title": "Acme"}]}
         req = httpx.Request("POST", "https://search.test")
-        raise httpx.HTTPStatusError("fixture", request=req, response=httpx.Response(429, request=req))
+        raise httpx.HTTPStatusError("fixture", request=req,
+                                    response=httpx.Response(status, request=req, json={"message": message}))
 
     monkeypatch.setattr(svc, "fetch_leads_from_serper", search)
     await svc.run_lead_pipeline(request_row, {"user_id": "u1", "num_leads": 3})

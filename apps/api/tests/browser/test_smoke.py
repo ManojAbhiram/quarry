@@ -57,7 +57,7 @@ async def origin(tmp_path, monkeypatch):
     async def discovery(request_id, payload, _description, user_id, _key):
         criteria = payload["icp_dimensions"]
         assert criteria["required_location"] == "India"
-        await TABLES["leads"].insert({
+        lead_id = await TABLES["leads"].insert({
             "request_id": request_id, "user_id": user_id, "title": "Evidence Fixture",
             "url": "https://evidence.example/", "enrichment_status": "enriched",
             "qualification_status": "accepted", "match_score": 80,
@@ -67,6 +67,13 @@ async def origin(tmp_path, monkeypatch):
                 "evidence_status": "observed", "method": "page_scrape",
             }},
         })
+        for name, email in (
+            ("Reviewed ICP Contact", "visible@evidence.example"),
+            ("Suppressed ICP Contact", "hidden@evidence.example"),
+        ):
+            await TABLES["decision_makers"].insert({
+                "lead_id": lead_id, "name": name, "title": "CTO", "email": email, "email_type": "work",
+            })
         await update_request_status(request_id, "Completed", time_taken=1, result_summary={
             "outcome": "partial", "requested": payload["num_leads"], "accepted": 1,
             "needs_review": 0, "excluded": 0, "reason_codes": [],
@@ -210,7 +217,9 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             await owner.get_by_role("button", name="Find matching companies").press("Enter")
             await expect(owner.get_by_role("heading", name="Request launched")).to_be_visible()
             await owner.goto(f"/request/{icp_draft['id']}")
-            await expect(owner.get_by_text("1 of 10 companies qualified")).to_be_visible()
+            status = owner.get_by_role("status").filter(has_text="1 of 10 companies qualified")
+            await expect(status).to_be_visible()
+            assert "status:" in await status.aria_snapshot()
             evidence_company = owner.get_by_role("button", name="Evidence Fixture", exact=True)
             await evidence_company.press("Enter")
             evidence_drawer = owner.get_by_role("dialog", name="Evidence Fixture")
@@ -218,6 +227,7 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             source_button = evidence_drawer.get_by_role("button", name="Where the company name came from")
             await source_button.press("Enter")
             await expect(evidence_drawer.get_by_text("Evidence Fixture provides commercial scheduling.")).to_be_visible()
+            assert 'dialog "Source for the company name"' in await evidence_drawer.aria_snapshot()
             await owner.keyboard.press("Escape")
             await expect(source_button).to_have_attribute("aria-expanded", "false")
             await owner.keyboard.press("Escape")
@@ -225,6 +235,14 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
 
             await member.goto(f"/request/{icp_draft['id']}")
             await expect(member.get_by_text("Evidence Fixture")).to_have_count(0)
+
+            await post(owner, "/api/compliance/suppressions", {"value": "hidden@evidence.example"})
+            await owner.get_by_role("tab", name="Decision makers").press("Enter")
+            await expect(owner.get_by_text("Reviewed ICP Contact", exact=True)).to_be_visible()
+            async with owner.expect_download() as icp_export:
+                await owner.get_by_role("button", name="This company (CSV)").press("Enter")
+            icp_csv = (await (await icp_export.value).path()).read_text(encoding="utf-8-sig")
+            assert "visible@evidence.example" in icp_csv and "hidden@evidence.example" not in icp_csv
 
             orgs = await (await owner.request.get("/api/orgs")).json()
             org_id = orgs["organizations"][0]["id"]
@@ -248,6 +266,7 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             export = owner.get_by_role("button", name="Export", exact=True)
             await export.press("Enter")
             await expect(owner.get_by_role("group", name="Export format")).to_be_visible()
+            assert 'button "CSV (.csv)"' in await owner.get_by_role("group", name="Export format").aria_snapshot()
             await owner.keyboard.press("Escape")
             await expect(export).to_be_focused()
             await export.press("Enter")

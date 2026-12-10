@@ -64,6 +64,24 @@ def get_serper_key() -> str:
     raise RuntimeError('Add your Serper API key in Account settings before running a search.')
 
 
+def search_failure_code(response: httpx.Response) -> str:
+    code = response.status_code
+    if code == 400:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        message = payload.get("message") if isinstance(payload, dict) else None
+        if isinstance(message, str) and message.casefold().strip().startswith(
+            ("not enough credits", "insufficient credits"),
+        ):
+            return "provider_rate_limited"
+    return {
+        401: "provider_credentials", 402: "provider_rate_limited", 403: "provider_credentials",
+        429: "provider_rate_limited",
+    }.get(code, "provider_unavailable")
+
+
 async def _search(client, key: str, payload: dict, *, retry: bool) -> dict:
     headers = {"X-API-KEY": key, "Content-Type": "application/json"}
     for attempt in range(2 if retry else 1):

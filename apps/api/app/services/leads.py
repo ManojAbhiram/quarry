@@ -63,7 +63,7 @@ from app.verification import VerifierConfig
 from app import usage
 from app.verification.service import current_verifier
 from app.services.scraper import scrape_directory_links, scrape_url_with_discovery
-from app.services.serper import fetch_leads_from_serper, search_location
+from app.services.serper import fetch_leads_from_serper, search_failure_code, search_location
 from app.services.tech_stack import detect_infrastructure_profile_parallel
 
 # Limit how many _resolve_company() calls run concurrently so that a large
@@ -262,10 +262,7 @@ async def _fetch_all_serper_results(queries: list[str]) -> tuple[list[dict], lis
             ]
             return items, None
         except httpx.HTTPStatusError as exc:
-            code = exc.response.status_code
-            return [], {401: "provider_credentials", 403: "provider_credentials", 429: "provider_rate_limited"}.get(
-                code, "provider_unavailable"
-            )
+            return [], search_failure_code(exc.response)
         except Exception as exc:
             return [], discovery_failure_code(exc)
 
@@ -854,9 +851,7 @@ async def run_direct_companies_pipeline(
         if isinstance(result, asyncio.CancelledError):
             raise result
         if isinstance(result, httpx.HTTPStatusError):
-            reasons.append({
-                401: "provider_credentials", 403: "provider_credentials", 429: "provider_rate_limited",
-            }.get(result.response.status_code, "provider_unavailable"))
+            reasons.append(search_failure_code(result.response))
         elif isinstance(result, Exception):
             reasons.append(discovery_failure_code(result))
         elif result and (host := canonical_host(result.get("website"))):

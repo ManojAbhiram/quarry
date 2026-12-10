@@ -69,9 +69,7 @@ async def _remember_sample(user: dict, outcome: str, reason: str | None = None) 
 def _sample_error(exc: Exception) -> tuple[int, str, str]:
     reason = llm.discovery_failure_code(exc)
     if isinstance(exc, httpx.HTTPStatusError):
-        reason = {429: "provider_rate_limited", 401: "provider_credentials", 403: "provider_credentials"}.get(
-            exc.response.status_code, reason,
-        )
+        reason = serper.search_failure_code(exc.response)
     if reason == "budget_exhausted":
         return 429, reason, str(exc)
     if reason == "provider_rate_limited":
