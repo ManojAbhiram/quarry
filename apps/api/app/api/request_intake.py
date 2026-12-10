@@ -16,6 +16,7 @@ from app.schemas.request_intake import (
     SuggestChipRequest,
     SuggestChipResponse,
 )
+from app.services import serper
 from app.services.auth import get_current_user
 from app.services.connections import bind_owner, require_connection
 import app.services.request_intake_service as svc
@@ -42,28 +43,41 @@ async def run_parallel_pipelines(
 ) -> None:
     """Run lead generation and competitor pipelines in true parallel."""
     logger.info("Starting parallel pipelines for request_id=%s", request_id)
+    dimensions = pipeline_payload.get("icp_dimensions") or {}
+
+    async def competitors():
+        with usage.stage("competitors"):
+            await competitor_svc.run_competitor_pipeline(request_id, product_desc, user_id)
+
     try:
-        async with usage.tracked(user_id, request_id):
-            await asyncio.gather(
-                run_pipeline_background(request_id, pipeline_payload, user_id),
-                competitor_svc.run_competitor_pipeline(request_id, product_desc, user_id),
-                return_exceptions=True,
-            )
+        with serper.search_location(dimensions.get("search_country"), dimensions.get("search_language")):
+            async with usage.tracked(user_id, request_id):
+                await asyncio.gather(
+                    run_pipeline_background(request_id, pipeline_payload, user_id),
+                    competitors(),
+                    return_exceptions=True,
+                )
         logger.info("Parallel pipelines completed for request_id=%s", request_id)
     except Exception as exc:
         logger.error("Parallel pipelines failed for request_id=%s: %s", request_id, exc, exc_info=True)
 
 async def _launch_durable(
-    background_tasks: BackgroundTasks, user_id: str, request_id: str, kind: str, payload: dict, fallback: tuple
+    background_tasks: BackgroundTasks, user_id: str, request_id: str, kind: str, payload: dict, fallback: tuple,
+    estimate: dict,
 ) -> None:
     """Queue the run on the durable job queue; if the queue is unavailable, fall back to in-process BackgroundTasks
     (the run then does not survive a restart). The Serper key is never stored in the job: the worker loads it."""
-    try:
-        await jobs.enqueue(kind, payload, owner_id=user_id, max_attempts=pipeline_jobs.PIPELINE_MAX_ATTEMPTS)
-    except Exception as exc:
-        logger.error("Could not enqueue %s for request %s (%s); falling back to BackgroundTasks", kind, request_id, exc)
-        fn, *args = fallback
-        background_tasks.add_task(fn, *args)
+    async with svc.pipeline_handoff(request_id, user_id):
+        try:
+            await usage.begin_run(user_id, request_id, estimate)
+        except Exception:
+            logger.exception("Could not record the initial usage estimate for request %s", request_id)
+        try:
+            await jobs.enqueue(kind, payload, owner_id=user_id, max_attempts=pipeline_jobs.PIPELINE_MAX_ATTEMPTS)
+        except Exception as exc:
+            logger.error("Could not enqueue %s for request %s (%s); falling back to BackgroundTasks", kind, request_id, exc)
+            fn, *args = fallback
+            background_tasks.add_task(fn, *args)
 
 
 router = APIRouter(prefix="/requests", tags=["request-intake"])
@@ -99,7 +113,8 @@ async def suggest_chip_endpoint(
     return SuggestChipResponse(suggestion=suggestion)
 
 
-@router.post("/generate-icp", response_model=StructuredICP)
+@router.post("/generate-icp", response_model=StructuredICP,
+             response_model_exclude={"required_location", "required_industry", "search_country", "search_language"})
 async def generate_icp_endpoint(
     body: ProductIntakeForm,
     request_id: Optional[str] = None,
@@ -147,28 +162,28 @@ async def create_request_endpoint(
     estimate = usage.estimate_run(body.num_leads or 10, body.icp_dimensions.model_dump())
     require_connection()
     request_id = await svc.create_request(body, user_id, draft_id)
-    await usage.begin_run(user_id, request_id, estimate)
 
     # Build pipeline payload from the stored request doc so the pipeline has
     # ideal_lead_profile, business_type, target_location, and title.
     # Fall back to body.model_dump() if the doc is not yet readable.
     pipeline_payload = body.model_dump()
-    try:
-        doc = await get_request_by_id(request_id, user_id)
-        if doc:
-            pipeline_payload = {
-                "title": doc.get("title") or "",
-                "business_type": doc.get("business_type") or "",
-                "target_location": doc.get("target_location") or "",
-                "ideal_lead_profile": doc.get("ideal_lead_profile") or "",
-                "product_description": doc.get("product_description") or "",
-                "status": doc.get("status") or "Pending",
-                "product_intake": body.product_intake.model_dump(),
-                "icp_dimensions": body.icp_dimensions.model_dump(),
-                "num_leads": body.num_leads,
-            }
-    except Exception as exc:
-        logger.warning("Could not fetch request doc for pipeline payload (request_id=%s): %s", request_id, exc)
+    async with svc.pipeline_handoff(request_id, user_id):
+        try:
+            doc = await get_request_by_id(request_id, user_id)
+            if doc:
+                pipeline_payload = {
+                    "title": doc.get("title") or "",
+                    "business_type": doc.get("business_type") or "",
+                    "target_location": doc.get("target_location") or "",
+                    "ideal_lead_profile": doc.get("ideal_lead_profile") or "",
+                    "product_description": doc.get("product_description") or "",
+                    "status": doc.get("status") or "Pending",
+                    "product_intake": body.product_intake.model_dump(),
+                    "icp_dimensions": body.icp_dimensions.model_dump(),
+                    "num_leads": body.num_leads,
+                }
+        except Exception as exc:
+            logger.warning("Could not fetch request doc for pipeline payload (request_id=%s): %s", request_id, exc)
 
     intake = body.product_intake
     product_desc = "\n".join(
@@ -196,6 +211,7 @@ async def create_request_endpoint(
             if product_desc
             else (run_pipeline_background, request_id, pipeline_payload, user_id, serper_api_key)
         ),
+        estimate=estimate,
     )
 
     return RequestIntakeResponse(
@@ -280,7 +296,6 @@ async def launch_direct_companies_endpoint(
     require_connection()
     estimate = usage.estimate_direct(len(body.companies))
     request_id = await svc.create_direct_companies_request(body, user_id, draft_id)
-    await usage.begin_run(user_id, request_id, estimate)
 
     await _launch_durable(
         background_tasks,
@@ -296,6 +311,7 @@ async def launch_direct_companies_endpoint(
         fallback=(
             run_direct_companies_background, request_id, body.companies, body.target_roles, user_id, serper_api_key
         ),
+        estimate=estimate,
     )
 
     return RequestIntakeResponse(

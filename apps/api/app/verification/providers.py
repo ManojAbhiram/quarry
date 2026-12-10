@@ -30,6 +30,10 @@ class ProviderResult:
 class ProviderError(Exception):
     """The provider could not give an answer (bad key, quota, network). The caller falls back to local checks."""
 
+    def __init__(self, message: str, *, category: str = 'unavailable'):
+        super().__init__(message)
+        self.category = category
+
 
 class Provider(ABC):
     name: str = ""
@@ -48,9 +52,9 @@ class Provider(ABC):
         except httpx.HTTPError as exc:
             raise ProviderError(f"{self.label} request failed: {type(exc).__name__}") from exc
         if resp.status_code in (401, 403):
-            raise ProviderError(f"{self.label} rejected the API key")
+            raise ProviderError(f"{self.label} rejected the API key", category='credentials')
         if resp.status_code == 429:
-            raise ProviderError(f"{self.label} rate limit reached")
+            raise ProviderError(f"{self.label} rate limit reached", category='rate_limited')
         if resp.status_code >= 400:
             raise ProviderError(f"{self.label} returned HTTP {resp.status_code}")
         try:

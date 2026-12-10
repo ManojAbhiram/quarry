@@ -21,6 +21,28 @@ _LEADERSHIP = re.compile(
     r"managing partner|principal|team lead|engineering lead|technical lead)\b",
     re.I,
 )
+_ADDITIONAL_COUNTRIES = {
+    "US": {"united states", "united states of america", "usa", "us"},
+    "AU": {"australia"},
+    "NZ": {"new zealand"},
+    "BR": {"brazil"},
+    "MX": {"mexico"},
+    "JP": {"japan"},
+    "CN": {"china"},
+    "SG": {"singapore"},
+    "AE": {"united arab emirates", "uae"},
+    "ZA": {"south africa"},
+}
+
+
+def _qualification_region(location: str) -> str | None:
+    from app.compliance.region import infer_region
+
+    region = infer_region(None, location=location)["region"]
+    if region:
+        return region
+    components = {part.strip().casefold().rstrip(".") for part in re.split(r"[,;\n]", location)}
+    return next((code for code, names in _ADDITIONAL_COUNTRIES.items() if names & components), None)
 
 
 def is_non_company_page(url: str) -> bool:
@@ -47,6 +69,9 @@ def match_score(item: dict) -> float:
 
 
 def is_qualified_company(item: dict) -> bool:
+    disposition = item.get("qualification_status")
+    if disposition:
+        return disposition == "accepted"
     name = str(item.get("company_name") or item.get("title") or "").strip()
     url = item.get("website") or item.get("url") or item.get("source_url") or ""
     origin = item.get("page_url") or item.get("source_url") or (
@@ -58,6 +83,34 @@ def is_qualified_company(item: dict) -> bool:
         return True
     return bool(name and name.lower() not in {"null", "none", "unknown"} and canonical_host(url)
                 and 55 <= match_score(item) <= 100)
+
+
+def required_criterion_reason(item: dict, dimensions: dict) -> tuple[str, str] | None:
+    """Use observed values for criteria. An unconfirmed criterion requires review."""
+    unknown = None
+    for field in ("location", "industry"):
+        wanted = dimensions.get(f"required_{field}")
+        if not wanted:
+            continue
+        value = item.get(field)
+        evidence = (item.get("provenance") or {}).get(field) or {}
+        if not value or evidence.get("evidence_status") != "observed":
+            unknown = unknown or ("needs_review", f"required_{field}_unconfirmed")
+            continue
+        actual_tokens = " ".join(re.findall(r"\w+", value.casefold()))
+        wanted_tokens = " ".join(re.findall(r"\w+", wanted.casefold()))
+        if f" {wanted_tokens} " in f" {actual_tokens} ":
+            continue
+        if field == "location":
+            actual_region = _qualification_region(value)
+            wanted_region = _qualification_region(wanted)
+            if actual_region and wanted_region and actual_region != wanted_region:
+                return "excluded", "required_location_mismatch"
+            # A single office does not rule out another office in a city or state.
+            unknown = unknown or ("needs_review", "required_location_unconfirmed")
+        else:
+            unknown = unknown or ("needs_review", "required_industry_unconfirmed")
+    return unknown
 
 
 def is_named_contact(contact: dict) -> bool:

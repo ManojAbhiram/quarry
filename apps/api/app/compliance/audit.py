@@ -22,12 +22,12 @@ def mask_email(email: str) -> str:
     return (local[:1] + "***@" + domain) if domain else "***"
 
 
-async def record(owner_id: str, action: str, actor_id: str | None = None, **details) -> dict:
+async def record(owner_id: str, action: str, actor_id: str | None = None, *, session=None, **details) -> dict:
     doc = {
         "owner_id": str(owner_id), "action": action, "actor_id": str(actor_id or owner_id),
         "details": details, "created_at": datetime.utcnow(),
     }
-    doc["_id"] = await _table.insert(doc)
+    doc["_id"] = await _table.insert(doc, session=session)
     return doc
 
 

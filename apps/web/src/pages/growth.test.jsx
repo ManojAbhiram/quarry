@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { ToastProvider } from '../components/kit'
 
 vi.mock('../api', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }, getActiveOrgId: () => '' }))
-vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', email: 'me@x.com', name: 'Me' } }) }))
+const signedInUser = { id: 'u1', email: 'me@x.com', name: 'Me' }
+const auth = { user: signedInUser, loading: false }
+vi.mock('../context/AuthContext', () => ({ useAuth: () => auth }))
 const org = { orgs: [], activeOrg: null, role: null, switchOrg: vi.fn(), refresh: vi.fn(async () => []), can: () => true }
 vi.mock('../context/OrgContext', () => ({ useOrg: () => org }))
 
@@ -13,6 +15,7 @@ import { api } from '../api'
 import TeamSettings from './TeamSettings'
 import Integrations from './CrmIntegrations'
 import AcceptInvite from './AcceptInvite'
+import Watch from './Watch'
 import OrgSwitcher from '../components/OrgSwitcher'
 
 const wrap = (ui, path = '/') =>
@@ -24,7 +27,35 @@ const wrap = (ui, path = '/') =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.removeItem('pending_invite')
+  Object.assign(auth, { user: signedInUser, loading: false })
   Object.assign(org, { orgs: [], activeOrg: null, role: null, can: () => true })
+})
+
+describe('Watch', () => {
+  it('shows scan coverage, source evidence and partial alert delivery', async () => {
+    api.get.mockImplementation(async (path) => {
+      if (path === '/watch/signals') return {
+        scan: {
+          status: 'partial', last_attempt_at: '2026-12-10T12:00:00Z', last_success_at: '2026-12-10T06:00:00Z',
+          attempted_domains: 3, scanned_domains: 2, domain_limit: 40, error: 'Some signal sources were unavailable',
+        },
+        signals: [{
+          _id: 'signal', kind: 'hiring', domain: 'acme.test', summary: '1 new role',
+          source_kind: 'employer_careers', source_url: 'https://acme.test/careers', observed_at: '2026-12-10T12:00:00Z',
+        }],
+      }
+      return { searches: [{ _id: 'search', name: 'New leads', email_alerts: true, has_slack: true,
+        channel_status: { email: { status: 'delivered' }, slack: { status: 'failed' } } }] }
+    })
+    wrap(<Watch />)
+    expect(await screen.findByText('Last successful scan')).toBeInTheDocument()
+    expect(screen.getByText('2 of 3 attempted (limit 40)')).toBeInTheDocument()
+    expect(screen.getByText('Some signal sources were unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Employer careers page' })).toHaveAttribute('href', 'https://acme.test/careers')
+    expect(screen.getByText('Email delivered')).toBeInTheDocument()
+    expect(screen.getByText('Slack failed')).toBeInTheDocument()
+  })
 })
 
 describe('OrgSwitcher', () => {
@@ -201,13 +232,27 @@ describe('Integrations', () => {
 })
 
 describe('AcceptInvite', () => {
+  it('waits for session restoration before saving an invite for sign-in', () => {
+    Object.assign(auth, { user: null, loading: true })
+    wrap(<AcceptInvite />, '/invite?token=abcdefghijk')
+    expect(localStorage.getItem('pending_invite')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument()
+  })
+
+  it('saves the invite for a signed-out visitor', () => {
+    auth.user = null
+    wrap(<AcceptInvite />, '/invite?token=abcdefghijk')
+    expect(localStorage.getItem('pending_invite')).toBe('abcdefghijk')
+    expect(screen.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  })
+
   it('accepts the invite token and switches into the organization', async () => {
     api.post.mockResolvedValue({ id: 'o1', name: 'Acme' })
     const user = userEvent.setup()
     wrap(<AcceptInvite />, '/invite?token=abcdefghijk')
     await user.click(screen.getByRole('button', { name: 'Accept invitation' }))
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/orgs/invites/accept', { token: 'abcdefghijk' }))
-    await waitFor(() => expect(org.switchOrg).toHaveBeenCalledWith('o1'))
+    await waitFor(() => expect(org.switchOrg).toHaveBeenCalledWith('o1', { reload: false }))
   })
 
   it('shows the server error when the invite is invalid', async () => {

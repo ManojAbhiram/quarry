@@ -52,6 +52,7 @@ class VerificationResult:
         verified, confidence = _LEGACY[self.status]
         return {
             "email_status": self.status,
+            "email_verified_address": self.email.strip().lower(),
             "email_checked_at": self.checked_at,
             "email_status_reason": self.reason,
             "email_catch_all": self.catch_all,

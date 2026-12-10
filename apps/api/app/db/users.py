@@ -1,10 +1,11 @@
 from typing import Optional
 
-from sqlalchemy import or_
+from sqlalchemy import delete, or_
 
 from app.core.logger import logger
 from app.core.security_crypto import decrypt_secret
-from app.db.models import TABLES, User
+from app.db import engine
+from app.db.models import TABLES, User, UserSession
 
 _users = TABLES["users"]
 
@@ -42,6 +43,17 @@ async def insert_user(doc: dict) -> tuple[str, dict]:
 
 async def update_user(user_id: str, updates: dict) -> None:
     await _users.update(str(user_id), updates)
+
+
+async def reset_password(user_id: str, expected_version: int, password_hash: str) -> bool:
+    """Consume the reset link and revoke all sessions in one write transaction."""
+    async with engine.session() as session, session.begin():
+        user = await session.get(User, user_id)
+        if user is None or (user.data or {}).get("auth_version", 0) != expected_version:
+            return False
+        user.data = {**(user.data or {}), "password_hash": password_hash, "auth_version": expected_version + 1}
+        await session.execute(delete(UserSession).where(UserSession.user_id == user_id))
+    return True
 
 
 async def delete_user(user_id: str) -> None:

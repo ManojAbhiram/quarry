@@ -21,8 +21,8 @@ async def matcher_for(owner_id: str) -> SuppressionMatcher:
 
 def lead_is_suppressed(matcher: SuppressionMatcher, lead: dict) -> bool:
     """A lead is dropped when its contact email or its company website is suppressed."""
-    return matcher.matches(lead.get("email") or lead.get("contact_email")) or matcher.matches(lead.get("url") or lead.get("website"))
+    return any(matcher.matches(lead.get(field)) for field in ("email", "contact_email", "url", "website"))
 
 
 def contact_is_suppressed(matcher: SuppressionMatcher, contact: dict) -> bool:
-    return matcher.matches(contact.get("email"))
+    return matcher.matches(contact.get("email")) or matcher.matches(contact.get("contact_email"))

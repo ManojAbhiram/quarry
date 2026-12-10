@@ -3,11 +3,21 @@
 Billing approval is deliberately separate from the existence of a metadata endpoint.
 See docs/superpowers/plans/2026-11-16-user-api-connections.md.
 """
+import asyncio
+import logging
+import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
 import re
+
+from app import usage
+
+logger = logging.getLogger(__name__)
+
+# Reviewed against the OpenAI Chat Completions structured-output model documentation.
+_OPENAI_SCHEMA_MODELS = {"gpt-4o-mini", "gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"}
 
 MODEL_ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}')
 
@@ -51,6 +61,7 @@ class ProviderError(Exception):
             'rate_limited': 'The provider is throttling requests. Try again later.',
             'temporarily_unavailable': 'The provider is temporarily unavailable.',
             'invalid_response': 'The provider returned an unsupported response.',
+            'unsupported_model_settings': 'The provider rejected the selected model or its settings.',
             'openrouter_credits': 'OpenRouter reports insufficient credits. Check your OpenRouter balance.',
             'openrouter_key_budget': 'The OpenRouter API key spending limit was reached. Check that key’s budget and reset date in OpenRouter.',
             'openrouter_workspace_budget': 'The OpenRouter workspace spending limit was reached. Ask the workspace admin to check its budget and reset date.',
@@ -113,13 +124,21 @@ async def _request(client, method, url, *, anonymous=False, openrouter_generatio
                 raise ProviderError(_openrouter_forbidden_state(response))
             if openrouter_generation and response.status_code == 402:
                 raise ProviderError('openrouter_credits')
+            if method == 'POST' and response.status_code in (400, 404, 422):
+                raise ProviderError('unsupported_model_settings')
             state = {401: 'rejected_credentials', 403: 'insufficient_permissions', 429: 'rate_limited'}.get(
                 response.status_code, 'temporarily_unavailable')
             raise ProviderError(state)
         if len(response.content) > 16 * 1024 * 1024:
             raise ProviderError('invalid_response')
-        return response.json()
-    except (httpx.HTTPError, ValueError):
+        try:
+            parsed = response.json()
+        except ValueError:
+            raise ProviderError('invalid_response') from None
+        if not isinstance(parsed, dict):
+            raise ProviderError('invalid_response')
+        return parsed
+    except httpx.HTTPError:
         # Never surface a URL, request header or provider body (may echo a secret).
         raise ProviderError('temporarily_unavailable') from None
 
@@ -260,10 +279,13 @@ async def inspect(provider: str, key: str, *, client=None, verify_only=False) ->
     return result
 
 
-async def generate(provider, key, model, system, prompt, max_tokens, temperature, timeout, *, client=None):
+async def generate(provider, key, model, system, prompt, max_tokens, temperature, timeout, *, client=None,
+                   response_schema=None):
     if client is None:
         async with httpx.AsyncClient(timeout=timeout) as transport:
-            return await generate(provider, key, model, system, prompt, max_tokens, temperature, timeout, client=transport)
+            return await generate(provider, key, model, system, prompt, max_tokens, temperature, timeout,
+                                  client=transport, response_schema=response_schema)
+    max_tokens = min(max(1, max_tokens), 4096)
     base = PROVIDERS[provider]['base']
     if provider == 'anthropic':
         path = '/messages'
@@ -277,20 +299,57 @@ async def generate(provider, key, model, system, prompt, max_tokens, temperature
         path = '/chat/completions'
         body = {'model': model, 'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}],
                 'max_completion_tokens' if provider == 'openai' else 'max_tokens': max_tokens, 'temperature': temperature}
+        if provider == 'openai':
+            if re.match(r'^(?:o[134](?:-|$)|gpt-5(?:-|$))', model):
+                body.pop('temperature')
+            if response_schema is not None and model in _OPENAI_SCHEMA_MODELS:
+                body['response_format'] = {'type': 'json_schema', 'json_schema': {
+                    'name': 'quarry_output', 'strict': True, 'schema': response_schema,
+                }}
         if provider == 'openrouter':
             body.update(modalities=['text'], provider={'allow_fallbacks': False})
             if model == 'anthropic/claude-haiku-5.5':
                 # Optional reasoning can exhaust this model's completion budget before it finishes the response.
                 body['reasoning'] = {'effort': 'none'}
-    data = await _request(
-        client, 'POST', base + path, openrouter_generation=provider == 'openrouter',
-        headers=headers(provider, key), json=body,
+    await usage.reserve('llm', provider=provider, estimated_input_tokens=len(system.encode()) + len(prompt.encode()))
+    remaining = usage.remaining_seconds()
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(remaining):
+            data = await _request(
+                client, 'POST', base + path, openrouter_generation=provider == 'openrouter',
+                headers=headers(provider, key), json=body,
+            )
+    except TimeoutError:
+        raise usage.BudgetExceeded('The research time limit was reached.') from None
+    input_tokens, output_tokens = _reported_tokens(provider, data)
+    await usage.record_success('llm', provider=provider, input_tokens=input_tokens, output_tokens=output_tokens)
+    logger.debug(
+        'AI transport succeeded provider=%s request_id=%s duration_ms=%d attempts=1 input_tokens=%s output_tokens=%s',
+        provider, usage.current_request_id(), round((time.monotonic() - started) * 1000), input_tokens, output_tokens,
     )
     try:
         if provider == 'anthropic':
             return ''.join(block['text'] for block in data['content'] if block.get('type') == 'text')
         if provider == 'gemini':
             return ''.join(part.get('text', '') for part in data['candidates'][0]['content']['parts'] if not part.get('thought'))
-        return data['choices'][0]['message']['content'] or ''
-    except (KeyError, IndexError, TypeError):
+        content = data['choices'][0]['message']['content']
+        if not isinstance(content, str):
+            raise ProviderError('invalid_response')
+        return content
+    except (AttributeError, KeyError, IndexError, TypeError):
         raise ProviderError('invalid_response') from None
+
+
+def _reported_tokens(provider: str, data: dict) -> tuple[int | None, int | None]:
+    if provider == 'gemini':
+        values = data.get('usageMetadata')
+        keys = 'promptTokenCount', 'candidatesTokenCount'
+    else:
+        values = data.get('usage')
+        keys = ('input_tokens', 'output_tokens') if provider == 'anthropic' else ('prompt_tokens', 'completion_tokens')
+    if not isinstance(values, dict):
+        return None, None
+    first, second = (values.get(key) for key in keys)
+    return (first if type(first) is int and first >= 0 else None,
+            second if type(second) is int and second >= 0 else None)

@@ -46,34 +46,44 @@ class DocTable:
             row.data = {**(row.data or {}), **data}
 
     # -- operations --------------------------------------------------------
-    async def insert(self, doc: dict) -> str:
+    async def insert(self, doc: dict, *, session=None) -> str:
         new_id = str(doc.get(_ID) or uuid.uuid4())
         keys, data = self._split(doc)
-        async with _engine.session() as s, s.begin():
-            s.add(self.model(id=new_id, data=data, **keys))
+        row = self.model(id=new_id, data=data, **keys)
+        if session is None:
+            async with _engine.session() as s, s.begin():
+                s.add(row)
+        else:
+            session.add(row)
         return new_id
 
-    async def get(self, **eq) -> Optional[dict]:
-        async with _engine.read_session() as s, s.begin():
-            row = (await s.execute(select(self.model).where(*self._eq(eq)).limit(1))).scalars().first()
-            return self._to_doc(row) if row else None
+    async def get(self, *, session=None, **eq) -> Optional[dict]:
+        if session is None:
+            async with _engine.read_session() as s, s.begin():
+                return await self.get(session=s, **eq)
+        row = (await session.execute(select(self.model).where(*self._eq(eq)).limit(1))).scalars().first()
+        return self._to_doc(row) if row else None
 
-    async def find(self, *where, order_by=None, limit: Optional[int] = None) -> list[dict]:
+    async def find(self, *where, order_by=None, limit: Optional[int] = None, session=None) -> list[dict]:
         stmt = select(self.model).where(*where)
         if order_by is not None:
             stmt = stmt.order_by(order_by)
         if limit is not None:
             stmt = stmt.limit(limit)
-        async with _engine.read_session() as s, s.begin():
-            return [self._to_doc(r) for r in (await s.execute(stmt)).scalars().all()]
+        if session is None:
+            async with _engine.read_session() as s, s.begin():
+                return await self.find(*where, order_by=order_by, limit=limit, session=s)
+        return [self._to_doc(r) for r in (await session.execute(stmt)).scalars().all()]
 
-    async def update(self, id: str, fields: dict) -> Optional[dict]:
-        async with _engine.session() as s, s.begin():
-            row = await s.get(self.model, id)
-            if row is None:
-                return None
-            self._apply(row, fields)
-            return self._to_doc(row)
+    async def update(self, id: str, fields: dict, *, session=None) -> Optional[dict]:
+        if session is None:
+            async with _engine.session() as s, s.begin():
+                return await self.update(id, fields, session=s)
+        row = await session.get(self.model, id)
+        if row is None:
+            return None
+        self._apply(row, fields)
+        return self._to_doc(row)
 
     async def replace(self, id: str, doc: dict) -> Optional[dict]:
         """Overwrite the whole document: fields absent from `doc` are dropped (key columns become NULL)."""

@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | Threat model, security controls, privacy design and compliance posture |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-10 |
 | **Status** | Describes implemented controls and known limits; live-service and external security validation remain outstanding. The legal analysis is **not legal advice**; it summarizes research notes and must be reviewed by counsel before a hosted launch |
 
 ---
@@ -53,7 +53,7 @@ Security and compliance are therefore part of the product, not a launch checklis
 | **S**poofing | Forged identity header | No header identity shortcut exists; only a verified token or session is accepted | None known |
 | **T**ampering | Client sets request status to Completed | `status` is server-controlled; client value ignored | None known |
 | **R**epudiation | "I never erased that person" | Append-only `audit_log` of compliance actions | Audit log is in the same database |
-| **I**nformation disclosure | Cross-tenant read; PII in logs; secrets in URLs | Ownership checks on every lookup; enriched payloads not logged at INFO; no tokens in URLs (SSE `?token=` exists only for clients that cannot send headers) | `?token=` can reach proxy logs; prefer the cookie |
+| **I**nformation disclosure | Cross-tenant reads, personal data in logs, secrets in URLs | Ownership checks, access cookies or Bearer headers on SSE, and proxy access logs without query strings | Reset and opt-out links still carry signed credentials in their URL |
 | **D**enial of service | Many launches on one SQLite writer | Rate limits and a cap of 200 on `num_leads` per request | Single-writer ceiling |
 | **E**levation | Viewer performs admin action | Per-endpoint minimum role | None known |
 
@@ -68,7 +68,7 @@ Security and compliance are therefore part of the product, not a launch checklis
 | Cookie flags | `Secure` when the frontend is https (override `COOKIE_SECURE`), `SameSite=Lax` by default, `None` forces Secure, optional `COOKIE_DOMAIN` |
 | Google sign-in | Server-side redirect flow; the callback sets cookies and redirects; no tokens in URLs |
 | Brute force | Sliding-window rate limit on login, register, reset and verify; uniform error messages so login does not reveal whether an email exists |
-| Password reset | Time-limited link sent by email (`PASSWORD_RESET_EXPIRE_MINUTES`), signed with a `password_reset` token type; the request endpoint answers identically whether or not the email exists. **Known gaps:** the token is a stateless JWT, so it can be reused until it expires, and a reset does not revoke existing sessions. See section 12 |
+| Password reset | Time-limited, single-use email link. The reset transaction increments the account's credential version and deletes all refresh sessions. Earlier reset links, access tokens and refresh tokens are invalid after the reset. The request endpoint returns the same message for registered and unregistered addresses |
 | Startup | The server refuses to start without `SECRET_KEY`; there is no insecure fallback |
 
 # 4. Authorization
@@ -102,7 +102,7 @@ Hosting it makes that a server-side request forgery risk. `core/url_guard.py` is
 
 * Playwright's browser does its own DNS: checked but not pinned. Playwright is off by default.
 * The pinned HTTP client ignores environment proxy settings.
-* There is no response-size cap in the scraper (address and redirect hops only).
+* Scraper HTTP bodies are limited to 2 MiB per response by default. The scraper requests identity encoding and skips compressed responses it cannot safely bound. The optional Playwright fallback limits HTML passed to the parser after rendering. Its network traffic remains outside the HTTP cap.
 * Pages are untrusted input to an LLM. Prompt injection from a scraped page could skew extraction. Mitigation: output
   is parsed as structured JSON, nothing the model returns is executed, and fields carry provenance so users can audit.
 
@@ -110,18 +110,17 @@ Hosting it makes that a server-side request forgery risk. `core/url_guard.py` is
 
 | Secret | Protection |
 |---|---|
-| Personal AI and Serper keys, verifier and enrichment provider keys, mailbox passwords, CRM tokens | Fernet with a key derived from `SECRET_KEY`; masked where exposed. Saving AI or Serper keys makes no upstream call and does not verify credentials |
+| Personal AI and Serper keys, verifier and enrichment provider keys, mailbox passwords, CRM tokens | Fernet with a versioned keyring when configured. The original key derived from `SECRET_KEY` remains the local compatibility default. Saving an AI or Serper key makes no upstream call |
 | Public API keys | SHA-256 hash only |
 | Invite tokens | Stored hashed |
-| Password-reset tokens | Stateless signed JWTs; reusable until expiry (known limitation) |
+| Password-reset tokens | Signed JWTs carrying the account credential version. The first successful use invalidates all reset links for that version |
 | Unsubscribe and tracking tokens | HMAC-signed, purpose-bound, so a token minted for one purpose is rejected for another |
 | Outbound webhook signing secret | Stored encrypted; HMAC-SHA256 over `timestamp.body` |
 | Job payloads | Never contain secrets; handlers reload and bind the owner's current keys at run time, then clear task context |
 | AI provider destinations | Fixed official origins; no custom endpoints or arbitrary headers. OpenRouter catalogue discovery is anonymous, redirects are disabled, and no credential fallback occurs |
 | Setup and introduction | No generation or search on credential save, metadata verification, or tour advancement. Public model discovery does not establish key validity or model entitlement |
 
-**Limitation.** The encryption key is derived from `SECRET_KEY`, so rotating `SECRET_KEY` makes stored credentials
-unreadable. Before hosting, move to a versioned data key held in a secret manager.
+For hosted use, inject the signing secret and versioned Fernet keys from a secret manager. Retain the legacy Fernet key while unversioned ciphertext still exists. See [Deployment and Operations](05-Deployment-and-Operations.md) for rotation.
 
 # 7. Application and transport hardening
 
@@ -131,12 +130,9 @@ unreadable. Before hosting, move to a versioned data key held in a secret manage
 * The API container runs as a non-root user (uid 10001) with a health check; the database volume is the only writable
   path.
 * nginx proxies `/api` so cookies are same-origin; long timeouts and no buffering support server-sent events.
-* TLS terminates in front of the containers. nginx here speaks plain HTTP, so **do not expose port 8080 directly to
-  the internet**.
-* The dependency manifests record application dependencies. Continuous integration runs automated checks.
-
-**Recommended before hosting:** HSTS and security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`) at the
-proxy; dependency vulnerability scanning in CI; secret scanning; backups of the data volume with a restore test.
+* Compose publishes the API and bundled nginx to loopback. Terminate TLS and set HSTS at the public proxy.
+* Bundled nginx sets CSP, `X-Content-Type-Options`, `Referrer-Policy` and frame protection. Access logs omit query strings.
+* CI is configured for Python and npm dependency audits and Gitleaks scanning of incoming commits.
 
 # 8. Privacy by design
 
@@ -157,12 +153,16 @@ proxy; dependency vulnerability scanning in CI; secret scanning; backups of the 
 |---|---|
 | **Transparency / source notice** | Per-field provenance (source URL and collection date) in the UI; exports carry a source-notice line and opt-out instruction; a public `/privacy` page |
 | **Objection / opt-out** | Public opt-out page and signed links; one-click unsubscribe headers; opt-outs write to the relevant sender's suppression ledger |
-| **Suppression is enforced** | Owner-scoped checks apply before supported enrichment, standard server company/contact/list exports, and send. Local company CSV, public API, integration exports, and CRM pushes require separate review |
-| **Erasure** | `/compliance/erase` removes matching decision makers and clears matching lead contact fields for the caller. Account deletion removes research data, lists, and sessions; automation resources and external copies require separate cleanup |
+| **Suppression is enforced** | Owner-scoped checks apply to enrichment, server exports, public API reads, lead webhooks, and outreach. Queued lead webhooks and HubSpot pushes check suppression when run. A shared CRM push checks the lead owner and the user requesting the push |
+| **Erasure** | `/compliance/erase` removes matching research contacts, outreach enrollments and messages, and stored webhook copies for the caller. Account deletion also removes owned automation and integration records. Handle copies already delivered to other systems and pre-erasure backups under the operations runbook |
 | **Storage limitation** | Rejecting a lead starts a 30-day clock; `compliance.retention` purges rejected leads and un-promoted search results (and the people in them) after 30 days, runnable on a schedule or on demand with `--dry-run` |
 | **Regional handling** | Region flag per lead (EU, UK, CA, IN) with a note, inferred from country, location text or domain suffix |
 | **Accountability** | Append-only audit log, visible in the Compliance page |
 | **Data minimization** | Research results are saved for user review; provider keys are returned only in masked form and sent only to their designated provider for requested operations |
+
+## Evidence, delivery permissions, and contact data
+
+Model diagnostics use safe failure categories in place of raw response previews. Company evidence is scoped to the source that supports each field. Person erasure clears source excerpts that contain the matching address. Configurable webhook delivery uses the guarded transport. CRM workers recheck current workspace and list access at execution time and apply suppression to the current contents. A queued transfer can therefore stop after access is revoked.
 
 # 9. Legal and regulatory map
 
@@ -198,7 +198,7 @@ proxy; dependency vulnerability scanning in CI; secret scanning; backups of the 
 | Step | Action |
 |---|---|
 | Detect | Alerts on 5xx rate, job failure rate, auth failure spikes (to be added) |
-| Contain | Rotate `SECRET_KEY` (invalidates sessions; credentials must be re-entered), revoke provider keys, disable the affected mailbox or webhook |
+| Contain | Rotate `SECRET_KEY` to invalidate signed tokens. Preserve the legacy data key during rotation and revoke affected provider keys, mailboxes or webhooks |
 | Assess | Use `audit_log` and application logs; determine which tenants and which third-party records were affected |
 | Notify | Customers affected, and regulators where required (for example within 72 hours under GDPR when personal data is breached) |
 | Recover and learn | Restore from backup, patch, add a regression test |
@@ -207,28 +207,22 @@ proxy; dependency vulnerability scanning in CI; secret scanning; backups of the 
 
 | Area | Test evidence |
 |---|---|
-| Cookie auth and CSRF | `test_auth_cookies.py` |
+| Cookie auth, CSRF, password reset and SSE | `test_auth_cookies.py` |
 | Personal credentials, provider transport, and owner isolation | `test_user_connections.py`, `test_connection_entrypoints.py` |
 | Account introduction state and stale updates | `test_user_connections.py`; frontend `WelcomeTour.test.jsx` and `AuthContext.test.jsx` |
 | Ownership and flow hardening | `test_flow_hardening.py`, `tests/db/test_hardening.py`, `test_dependencies.py` |
-| SSRF guard and pinning | `test_url_guard*.py` (six modules) |
+| SSRF guard, pinning and scraper limits | `test_url_guard*.py`, `test_scraper_limits.py` |
+| Versioned encryption | `test_security_crypto.py` |
 | Compliance | `tests/phase2/test_compliance.py`, `test_provenance_region.py` |
 | Outreach footer, unsubscribe and tokens | `tests/p3/test_outreach_footer.py`, `test_p3_outreach_logic.py` |
 | Deployment env | `test_deployment_env.py` |
 
-**Not yet done:** an external penetration test, dependency vulnerability scanning in CI, and a review of the
-live-service paths (OAuth and SMTP) against real providers.
+External penetration testing and verification of live OAuth and SMTP paths remain open.
 
 # 12. Known gaps and recommended fixes
 
-These were found while writing this document by reading the code. None is a regression; each is a hardening step.
-
-| # | Gap | Risk | Recommended fix | Priority |
-|---|---|---|---|---|
-| 1 | Password-reset token is a stateless JWT: reusable until expiry | A leaked reset email link works more than once | Store a one-time token hash (or a password-version claim) and invalidate on use | P2 |
-| 2 | Password reset does not revoke existing sessions | An attacker holding a stolen session survives a password change | Delete all `user_sessions` for the user on reset and on password change | P2 |
-| 3 | No cap on concurrent pipeline runs per user | One user can queue many runs against one SQLite writer | Limit active runs per user | P3 |
-| 4 | No response-size cap in the scraper | A hostile page could return a very large body | Stream with a byte limit | P3 |
-| 5 | Encryption key derived from `SECRET_KEY` | Rotation orphans stored credentials | Versioned data key from a secret manager | P2 before hosting |
-| 6 | SSE accepts `?token=` | Token can appear in proxy logs | Prefer cookie auth; strip the query string from access logs | P3 |
-| 7 | No security headers at the proxy; no dependency or secret scanning in CI | Missing defence in depth | Add CSP, HSTS, `Referrer-Policy`; add `pip-audit`, `npm audit`, secret scanning | P2 before hosting |
+| Gap | Required work |
+|---|---|
+| Public transport | Configure HTTPS and HSTS on the public edge and verify the served headers |
+| Hosted key management | Provision a managed secret store and validate a rotation with the deployment's keys |
+| Playwright network isolation | Keep the optional fallback off in production until browser network restrictions are in place |

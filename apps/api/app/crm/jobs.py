@@ -4,11 +4,12 @@ Kind `crm.push` payload: scope_id, provider, list_id, lead_ids, only_failed, use
 returns at once; per-lead progress is written to the `crm_sync` rows as the job runs, and the UI polls the job and the
 sync status.
 """
+from typing import NoReturn
+
 from app import jobs
 from app.core.logger import logger
 from app.crm import service
-from app.db.decision_makers import get_decision_makers_for_lead
-from app.db.leads import get_leads_by_ids
+from app.teams import store as teams
 
 CRM_PUSH = "crm.push"
 CRM_PUSH_MAX_ATTEMPTS = 2
@@ -32,7 +33,8 @@ async def enqueue_push(*, conn: dict, scope_id: str, list_id: str, lead_ids: lis
     job_id = await jobs.enqueue(
         CRM_PUSH,
         {"scope_id": scope_id, "provider": conn["provider"], "list_id": list_id, "lead_ids": lead_ids,
-         "only_failed": only_failed, "user_id": user_id},
+         "only_failed": only_failed, "user_id": user_id, "connection_id": conn["_id"],
+         "connected_at": conn["connected_at"].isoformat() if conn.get("connected_at") else None},
         owner_id=user_id,
         max_attempts=CRM_PUSH_MAX_ATTEMPTS,
     )
@@ -40,27 +42,55 @@ async def enqueue_push(*, conn: dict, scope_id: str, list_id: str, lead_ids: lis
 
 
 async def handle_crm_push(payload: dict) -> dict:
-    conn = await service.get_connection(payload["scope_id"], payload["provider"])
+    scope_id, actor_id = payload["scope_id"], payload["user_id"]
+    conn = await service.get_connection(scope_id, payload["provider"])
     lead_ids = list(payload.get("lead_ids") or [])
-    if not conn:
-        await service.fail_unfinished(None, lead_ids, "The CRM connection was removed before the push ran")
-        raise jobs.PermanentJobError("The CRM connection no longer exists")
+    connection_id = payload.get("connection_id") or (conn and conn["_id"])
+
+    async def fail(message: str) -> NoReturn:
+        await service.fail_unfinished(connection_id, lead_ids, message)
+        raise jobs.PermanentJobError(message)
+
+    if not conn or conn["_id"] != connection_id:
+        await fail("The CRM connection no longer exists.")
+    connected_at = conn["connected_at"].isoformat() if conn.get("connected_at") else None
+    if "connected_at" in payload and payload["connected_at"] != connected_at:
+        await fail("The CRM connection changed before the push ran. Queue a new push to use it.")
+    org_id = None if scope_id == teams.personal_scope(actor_id) else scope_id
+    if org_id:
+        membership = await teams.get_membership(org_id, actor_id)
+        if not membership or not teams.role_at_least(membership["role"], "member"):
+            await fail("Workspace membership or role no longer permits CRM pushes")
+    current_list = await service.readable_list(actor_id, org_id, payload["list_id"])
+    if current_list is None:
+        await fail("The list is no longer accessible in this workspace")
+    current_ids = set(current_list["lead_ids"])
+    removed_ids = [lead_id for lead_id in lead_ids if lead_id not in current_ids]
+    lead_ids = [lead_id for lead_id in lead_ids if lead_id in current_ids]
+    await service.fail_unfinished(connection_id, removed_ids, "Lead was removed from the list before the push ran")
+    if not lead_ids:
+        raise jobs.PermanentJobError("None of the queued leads are still on the list")
     connector = None
     try:
-        leads = await get_leads_by_ids(lead_ids, None)
-        dms = {x["_id"]: await get_decision_makers_for_lead(x["_id"]) for x in leads}
         connector = service.make_connector(conn)
-        out = await service.push_leads(conn, connector, leads, dms, only_failed=bool(payload.get("only_failed")))
-    except Exception as exc:  # noqa: BLE001 - never leave leads looking "in progress" forever
-        logger.exception("CRM push job failed")
-        await service.fail_unfinished(conn["_id"], lead_ids, f"The push did not finish: {exc}")
-        raise jobs.PermanentJobError(f"The push did not finish: {exc}") from exc
+        out = await service.push_leads(
+            conn, connector, lead_ids, only_failed=bool(payload.get("only_failed")), actor_id=actor_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - keep failed job diagnostics free of provider response data
+        logger.warning("CRM push job failed (%s)", type(exc).__name__)
+        message = "The CRM push did not finish. Check the connection and retry."
+        await service.fail_unfinished(connection_id, lead_ids, message)
+        raise jobs.PermanentJobError(message) from None
     finally:
         close = getattr(connector, "aclose", None)
         if close:
-            await close()
+            try:
+                await close()
+            except Exception as exc:  # noqa: BLE001 - persist job outcome even if client cleanup fails
+                logger.warning("CRM connector cleanup failed (%s)", type(exc).__name__)
     # Leads deleted since the list was built never reach push_leads; do not leave them marked queued.
-    await service.fail_unfinished(conn["_id"], lead_ids, "Lead no longer exists")
+    await service.fail_unfinished(connection_id, lead_ids, "Lead no longer exists")
+    out["summary"]["skipped"] += len(removed_ids)
     return {"summary": out["summary"]}
 
 

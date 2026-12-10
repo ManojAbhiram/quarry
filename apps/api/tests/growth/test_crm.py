@@ -263,6 +263,83 @@ async def test_failed_lead_is_recorded_and_retried_later(api, signup, monkeypatc
     assert max(r["attempts"] for r in rows.values()) == 2
 
 
+async def test_crm_applies_suppression_when_queued_push_runs(api, signup, monkeypatch):
+    from app import jobs
+    from app.crm import jobs as crm_jobs
+    from app.suppression import add_suppression
+
+    headers, uid, list_id, ids = await _setup(api, signup, "crm-suppress@x.com")
+    conn = await service.save_connection(
+        f"user:{uid}", "hubspot", access_token="t", refresh_token=None, auth_type="private_app", info={},
+    )
+    await TABLES["decision_makers"].insert({"lead_id": ids[1], "email": "private@a.com"})
+    fake = FakeCrm()
+    monkeypatch.setitem(service.CONNECTOR_FACTORIES, "hubspot", lambda _: fake)
+    crm_jobs.register_handlers()
+    queued = await api.post("/api/integrations/hubspot/push", headers=headers, json={"list_id": list_id})
+    assert queued.status_code == 202
+    await add_suppression(uid, "x@a.com")
+    await add_suppression(uid, "b.com")
+    await add_suppression(uid, "private@a.com")
+    await jobs.run_pending_once()
+
+    assert set(fake.companies) == {"a.com"}
+    assert set(fake.contacts) == {"y@a.com"}
+    for lead_id in (ids[0], ids[2]):
+        row = (await service.sync_rows(conn["_id"], [lead_id]))[lead_id]
+        assert row["status"] == "skipped"
+
+
+@pytest.mark.parametrize("revoke", ["share", "role"])
+async def test_queued_crm_push_rechecks_workspace_access(api, signup, monkeypatch, revoke):
+    from app import jobs
+    from app.crm import jobs as crm_jobs
+    from app.teams import store as teams
+
+    owner, owner_id, list_id, ids = await _setup(api, signup, "crm-list@x.com")
+    member, member_id = await signup("crm-member@x.com")
+    org = (await api.post("/api/orgs", json={"name": "Team"}, headers=owner)).json()["id"]
+    invite = await api.post(f"/api/orgs/{org}/invites", json={"email": "crm-member@x.com", "role": "member"}, headers=owner)
+    await api.post("/api/orgs/invites/accept", json={"token": invite.json()["invite_url"].split("token=")[1]}, headers=member)
+    await teams.share_resource(org, "list", list_id, owner_id)
+    conn = await service.save_connection(org, "hubspot", access_token="t", refresh_token=None, auth_type="private_app", info={})
+    fake = FakeCrm()
+    monkeypatch.setitem(service.CONNECTOR_FACTORIES, "hubspot", lambda _: fake)
+    crm_jobs.register_handlers()
+    queued = await api.post("/api/integrations/hubspot/push", headers={**member, "X-Org-Id": org}, json={"list_id": list_id})
+    assert queued.status_code == 202
+    if revoke == "share":
+        await teams.unshare_resource(org, "list", list_id, owner_id, "owner")
+    else:
+        await teams.change_role(org, member_id, "viewer", "owner")
+    await jobs.run_pending_once()
+
+    assert not fake.companies and not fake.contacts
+    job = await jobs.get_job(queued.json()["job_id"], member_id)
+    assert job["status"] == "failed"
+    rows = await service.sync_rows(conn["_id"], ids)
+    assert all(row["status"] == "failed" and row["error"] for row in rows.values())
+
+
+async def test_queued_crm_push_excludes_removed_list_lead(api, signup, monkeypatch):
+    from app import jobs
+    from app.crm import jobs as crm_jobs
+    from app.db.lead_lists import remove_leads_from_list
+
+    headers, uid, list_id, ids = await _setup(api, signup, "crm-remove@x.com")
+    conn = await service.save_connection(f"user:{uid}", "hubspot", access_token="t", refresh_token=None, auth_type="private_app", info={})
+    fake = FakeCrm()
+    monkeypatch.setitem(service.CONNECTOR_FACTORIES, "hubspot", lambda _: fake)
+    crm_jobs.register_handlers()
+    queued = await api.post("/api/integrations/hubspot/push", headers=headers, json={"list_id": list_id})
+    assert queued.status_code == 202
+    await remove_leads_from_list(list_id, uid, [ids[2]])
+    await jobs.run_pending_once()
+
+    assert set(fake.companies) == {"a.com"}
+    assert (await service.sync_rows(conn["_id"], [ids[2]]))[ids[2]]["status"] == "failed"
+
+
 async def test_cannot_push_someone_elses_list_or_use_their_connection(api, signup, monkeypatch):
     h1, uid1, lst1, _ = await _setup(api, signup, "crm5@x.com")
     h2, uid2 = await signup("crm6@x.com")

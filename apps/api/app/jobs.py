@@ -30,6 +30,7 @@ from sqlalchemy import select
 from app.core.logger import logger
 from app.db import engine as _engine
 from app.db.models import TABLES, Job
+from app.db.requests import PIPELINE_JOB_KINDS, mark_pending_failed
 
 QUEUED = "queued"
 RUNNING = "running"
@@ -50,7 +51,6 @@ Handler = Callable[[dict], Awaitable[Optional[dict]]]
 _jobs = TABLES["jobs"]
 _handlers: dict[str, Handler] = {}
 _running_tasks: dict[str, asyncio.Task] = {}
-_cancel_requested: set[str] = set()
 _worker_task: asyncio.Task | None = None
 _stopping = False
 
@@ -130,27 +130,28 @@ async def active_jobs(kind: str | None = None) -> list[dict]:
 
 async def cancel_job(job_id: str, owner_id: str | None = None) -> dict | None:
     """Cancel a queued or running job. Returns the updated job, the unchanged job if already finished, or None."""
-    job = await get_job(job_id, owner_id)
-    if job is None:
-        return None
-    if job["status"] in TERMINAL:
-        return job
-    now = datetime.utcnow()
-    if job["status"] == QUEUED:
-        updated = await _jobs.modify(
-            job["_id"], lambda d: {"status": CANCELLED, "finished_at": now} if d["status"] == QUEUED else {}
-        )
-        if updated and updated["status"] == CANCELLED:
-            return updated
-        job = updated or job  # it was claimed in the meantime: fall through to the running path
-    _cancel_requested.add(job["_id"])
-    task = _running_tasks.get(job["_id"])
+    job_id = str(job_id)
+    async with _engine.session() as session, session.begin():
+        row = await session.get(Job, job_id)
+        if row is None or (owner_id is not None and row.owner_id != str(owner_id)):
+            return None
+        if row.status in TERMINAL:
+            return _jobs._to_doc(row)
+        row.status = CANCELLED
+        row.data = {**(row.data or {}), "finished_at": datetime.utcnow()}
+        request_id = (row.data.get("payload") or {}).get("request_id")
+        if row.kind in PIPELINE_JOB_KINDS and request_id:
+            await mark_pending_failed(session, request_id, "This run was cancelled.")
+        cancelled = _jobs._to_doc(row)
+    cancel_active_task(job_id)
+    return cancelled
+
+
+def cancel_active_task(job_id: str) -> None:
+    """Interrupt the local worker after the durable job is cancelled or removed."""
+    task = _running_tasks.get(job_id)
     if task is not None:
         task.cancel()
-        return job
-    # Marked running but nothing here executes it (e.g. a stale row): just finish it.
-    _cancel_requested.discard(job["_id"])
-    return await _jobs.update(job["_id"], {"status": CANCELLED, "finished_at": now})
 
 
 async def recover_running_jobs() -> int:
@@ -204,14 +205,16 @@ async def _execute(job: dict) -> None:
     try:
         from app.services.connections import owner_scope
 
+        stored = await get_job(job_id)
+        if stored is None or stored["status"] == CANCELLED:
+            return
         async with owner_scope(job.get('owner_id')):
             result = await handler(job.get("payload") or {})
         await _finish(job_id, {"status": SUCCEEDED, "finished_at": now_fn(), "result": result, "error": None})
         logger.info("Job %s (%s) succeeded", job_id, kind)
     except asyncio.CancelledError:
-        if job_id in _cancel_requested:
-            _cancel_requested.discard(job_id)
-            await _jobs.update(job_id, {"status": CANCELLED, "finished_at": now_fn()})
+        stored = await get_job(job_id)
+        if stored and stored["status"] == CANCELLED:
             logger.info("Job %s (%s) cancelled", job_id, kind)
             return  # swallowed on purpose: the cancellation was aimed at this job, not at the worker
         # Server shutdown: leave it `running` so recover_running_jobs() resumes it.
@@ -305,5 +308,4 @@ async def stop_worker() -> None:
     if running:
         await asyncio.gather(*running, return_exceptions=True)
     _running_tasks.clear()
-    _cancel_requested.clear()
     logger.info("Job worker stopped")

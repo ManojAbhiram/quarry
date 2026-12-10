@@ -28,8 +28,11 @@ PDL = "https://api.peopledatalabs.com/v5/person/enrich"
 
 @pytest.fixture
 def http(monkeypatch):
+    from app.verification import local
+
     fake = FakeHttp()
     monkeypatch.setattr(providers.ports, "http", fake)
+    monkeypatch.setattr(local, 'get_mx_records', lambda domain: ['mx.' + domain])
     for p in ("HUNTER", "SNOV", "PDL"):
         monkeypatch.delenv(f"{p}_API_KEY", raising=False)
     return fake
@@ -131,6 +134,52 @@ async def test_enrich_lead_fills_missing_decision_maker_emails(api, signup, http
     stored = await TABLES["decision_makers"].get(_id=dm)
     assert stored["email"] == "dee@acme.test" and stored["email_source"] == "hunter"
     assert (await api.post("/api/enrichment/leads/nope/waterfall", headers=h)).status_code == 404
+
+
+async def test_selected_lookup_checks_ownership_and_never_saves_suppressed_address(api, signup, http):
+    from app.suppression import add_suppression
+
+    headers, uid = await signup()
+    other_headers, _ = await signup('second@t.com')
+    await service.set_key(uid, 'hunter', 'hunter-key-1234')
+    leads = TABLES['leads']
+    contacts = TABLES['decision_makers']
+    lead = await leads.insert({'request_id': 'r', 'user_id': uid, 'url': 'https://acme.test'})
+    other = await leads.insert({'request_id': 'r', 'user_id': uid, 'url': 'https://other.test'})
+    selected = await contacts.insert({'lead_id': lead, 'name': 'Dee Fox'})
+    untouched = await contacts.insert({'lead_id': lead, 'name': 'Jane Doe'})
+    foreign = await contacts.insert({'lead_id': other, 'name': 'Dee Fox'})
+    url = f'/api/enrichment/leads/{lead}/waterfall'
+    assert (await api.post(url, headers=other_headers, json={'decision_maker_id': selected})).status_code == 404
+    assert (await api.post(url, headers=headers, json={'decision_maker_id': foreign})).status_code == 404
+    assert http.calls == []
+
+    async def suppress_during_lookup(*args, **kwargs):
+        http.calls.append(('GET', HUNTER))
+        await add_suppression(uid, 'dee@acme.test')
+        return 200, {'data': {'email': 'dee@acme.test'}}
+
+    http.get_json = suppress_during_lookup
+    response = await api.post(url, headers=headers, json={'decision_maker_id': selected})
+    assert response.json()['results'][0]['reason'] == 'suppressed'
+    assert 'dee@acme.test' not in response.text
+    assert http.calls == [('GET', HUNTER)]
+    assert not (await contacts.get(_id=selected)).get('email')
+    assert not (await contacts.get(_id=untouched)).get('email')
+
+
+@pytest.mark.parametrize(('found', 'kind'), [('info@acme.test', 'generic'), ('dee@gmail.com', 'personal'),
+                                            ('dee@acme.test', 'unconfirmed')])
+async def test_selected_lookup_keeps_unconfirmed_candidates_out_of_named_email(api, signup, http, found, kind):
+    headers, uid = await signup()
+    await service.set_key(uid, 'pdl', 'pdl-key-1234')
+    lead = await TABLES['leads'].insert({'request_id': 'r', 'user_id': uid, 'url': 'https://acme.test'})
+    selected = await TABLES['decision_makers'].insert({'lead_id': lead, 'name': 'Dee Fox'})
+    http.responses[PDL] = (200, {'data': {'emails': [{'address': found}]}})
+    response = await api.post(f'/api/enrichment/leads/{lead}/waterfall', headers=headers,
+                              json={'decision_maker_id': selected})
+    assert response.json()['results'][0]['email_type'] == kind
+    assert not (await TABLES['decision_makers'].get(_id=selected)).get('email')
 
 
 # ------------------------------------------------------------------ Claude batch scoring

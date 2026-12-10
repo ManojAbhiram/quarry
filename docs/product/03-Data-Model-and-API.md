@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | Low-level design: database tables, module map, endpoint catalogue, conventions |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-10 |
 | **Source of truth** | The current code. When this document and the code disagree, the code wins; the interactive reference is the Swagger UI at `/docs` on a running API |
 
 ---
@@ -100,8 +100,8 @@ WAL mode, `foreign_keys=ON`, one process-wide write lock.
 
 * Deleting a **request** deletes its leads, decision makers and enrichments. Shared `companies` rows (facts about
   organizations) are kept.
-* Deleting an **account** deletes the user record, requests, research leads, lists, and sessions. Mailboxes, sequences, jobs, integration resources, and external copies require a separate cleanup review.
-* **Erasure** by person deletes matching decision makers and clears matching lead contact fields for the requesting owner. It records an audit entry; outreach history, other accounts, exports, and CRM copies need separate handling.
+* Deleting an **account** removes the user, research, lists, sessions, owned automation, integration credentials, and queued jobs in one transaction. Shared workspaces with other members retain their shared resources. A sole owner must promote another member first.
+* **Erasure** by email removes matching research contacts, outreach enrollments and messages, and stored webhook copies for the requesting owner. It records a masked audit entry and can add suppression in the same transaction. Handle downloaded files, inboxes, backups, and external CRM records under the operations runbook.
 * **Retention** purges rejected leads and un-promoted search results older than 30 days.
 
 # 3. Backend module map
@@ -167,6 +167,12 @@ leads and employee sizes outside the ICP before saving. It never drops `enrichme
 | Footer | Unsubscribe link and sender postal address (`OUTREACH_POSTAL_ADDRESS`; a placeholder is used and flagged if unset) |
 | Tokens | Unsubscribe and tracking tokens are signed (HMAC) and purpose-bound |
 
+## Lead quality and usage additions
+
+Owned request status and results can include `result_summary` with `outcome`, `requested`, `accepted`, `needs_review`, `excluded`, and `reason_codes`. New provenance entries can include an evidence status and supporting excerpt. Legacy source links remain usable. ICP inputs accept optional required location and industry, plus two-letter search country and language codes. Usage estimates include the run ceiling, optional monthly remaining allowances, and saved-connection readiness. The sample endpoint records its own attempts.
+
+The lead waterfall endpoint accepts an optional `decision_maker_id` for owner-scoped research on one contact. Verification is associated with the checked address. Watch responses expose scan coverage and timing, and saved searches expose delivery status.
+
 # 5. API catalogue
 
 Notation: **Auth** is `S` session or bearer, `K` public API key, `P` public (no login, rate limited), `W`
@@ -182,7 +188,7 @@ provider-signed webhook. **Role** is the minimum workspace role when an organiza
 | POST | `/auth/forgot-password`, `/auth/reset-password` | P | Email-link reset |
 | GET | `/auth/csrf` | S | Return the CSRF value for cross-site deployments |
 | GET | `/auth/google`, `/auth/google/url`, `/auth/google/callback` | P | Server-side Google sign-in |
-| GET / PUT / DELETE | `/users/me` | S | Profile; delete account and personal data |
+| GET / PUT / DELETE | `/users/me` | S | Profile and account deletion. Deletion returns 409 when a shared workspace needs another owner |
 | GET / PUT / DELETE | `/users/me/serper-key` | S | Own Serper key (encrypted, masked on read; save checks format only and makes no search call) |
 | GET / PUT / DELETE | `/users/me/ai-connection` | S | Read masked connection, save key or model choices with revision checks, disconnect |
 | POST | `/users/me/ai-connection/refresh` | S | Explicit model discovery; anonymous OpenRouter catalogue enabled, other providers deferred |
@@ -210,7 +216,7 @@ provider-signed webhook. **Role** is the minimum workspace role when an organiza
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/leads?request_id=` | Leads for a request |
-| GET | `/leads/status/{request_id}` and `/stream` | Status by polling or server-sent events (header, `?token=` or cookie) |
+| GET | `/leads/status/{request_id}` and `/stream` | Status by polling or server-sent events. Use an access cookie or an Authorization Bearer header |
 | GET | `/leads/decision-makers` | People at the leads |
 | POST | `/leads/{id}/retry-enrichment` | Queue a retry job |
 | POST / GET | `/leads/intent/analyze`, `/leads/intent/{request_id}/{lead_index}` | Run and read per-lead intent analysis |
@@ -294,24 +300,28 @@ Webhook events: `outreach.reply`, `outreach.bounce`, `outreach.unsubscribe`, `si
 |---|---|---|
 | GET / POST / DELETE | `/compliance/suppressions` | View, add, remove suppression entries |
 | POST | `/compliance/opt-out-link` | Generate a signed opt-out link |
-| POST | `/compliance/erase` | Erase matching research contact fields for the requesting account |
+| POST | `/compliance/erase` | Erase matching research, outreach, and stored webhook copies for the requesting account |
 | GET | `/compliance/audit-log` | Compliance audit trail |
 | POST | `/compliance/leads/{id}/reject`, `/restore` | Reject (30-day deletion clock) or restore |
 | POST | `/compliance/retention/run` | Run the retention purge now |
 | GET / POST | `/public/opt-out` | Public opt-out page backend (P, rate limited) |
 | GET | `/jobs`, `/jobs/{id}`; POST `/jobs/{id}/cancel` | Caller's jobs (payloads never returned) |
 | GET | `/health` | Liveness for containers |
+| GET | `/ready` | Database readiness. Returns 503 if the schema cannot be read |
 
 # 6. Configuration reference
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `SECRET_KEY` | yes | none | JWT signing; also the root of the credential-encryption key |
+| `SECRET_KEY` | yes | none | JWT signing and the local fallback for legacy encryption |
+| `DATA_ENCRYPTION_KEYS`, `DATA_ENCRYPTION_ACTIVE_KEY` | hosted | none | JSON object of version IDs to Fernet keys and the active write version |
+| `DATA_ENCRYPTION_LEGACY_KEY` | during migration of old credentials | derived from `SECRET_KEY` | Legacy unversioned ciphertext reader |
 | `DATABASE_URL` | no | `sqlite+aiosqlite:///./quarry.db` | Database |
 | `LLM_CONCURRENCY`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT` | no | 12, 800, 30 | Runtime AI tuning; credentials and primary/fast models belong to each user in Account settings |
 | `ALLOWED_ORIGINS`, `FRONTEND_URL`, `PUBLIC_API_URL` | no | localhost | CORS and absolute links |
 | `COOKIE_SECURE`, `COOKIE_SAMESITE`, `COOKIE_DOMAIN` | no | secure when https; `lax` | Session cookie attributes |
 | `JOB_WORKER_CONCURRENCY`, `JOB_POLL_INTERVAL_SECONDS`, `JOB_MAX_ATTEMPTS`, `JOB_BACKOFF_*` | no | 4, 1.0, 3 | Worker tuning |
+| `MAX_ACTIVE_RUNS_PER_USER`, `MAX_SCRAPE_RESPONSE_BYTES` | no | 3, 2097152 | Per-account run admission and maximum scraper HTTP response size |
 | `ICP_FILTER_ENABLED`, `ICP_SCORE_THRESHOLD` | no | false, 60 | Optional score filter |
 | `SERPER_USD_PER_CALL`, `LLM_USD_PER_CALL` | no | 0.001, 0.002 | Cost estimate unit prices |
 | `P3_SCHEDULER`, `P3_SCHEDULER_INTERVAL` | no | true, 60 | Periodic job scheduler |

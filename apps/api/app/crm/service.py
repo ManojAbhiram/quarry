@@ -9,7 +9,9 @@ from app.crm.base import CrmConnector, CrmError
 from app.crm.hubspot import HubSpotConnector
 from app.crm.mapping import DEFAULT_MAPPING, build_company, build_contacts, lead_domain, validate_mapping
 from app.db.growth_models import CrmSync
+from app.db.lead_lists import _attach_lead_ids
 from app.db.models import TABLES
+from app.teams import store as teams
 
 PROVIDERS = ("hubspot",)
 
@@ -98,6 +100,16 @@ async def _record(conn_id: str, lead_id: str, fields: dict, attempts: int) -> No
 IN_PROGRESS = ("queued", "syncing")
 
 
+async def readable_list(user_id: str, org_id: str | None, list_id: str) -> dict | None:
+    """Read a list the actor owns or that is shared into their active organization."""
+    doc = await TABLES["lead_lists"].get(_id=list_id)
+    if not doc:
+        return None
+    if doc.get("user_id") != user_id and not (org_id and await teams.is_shared_with_org(org_id, "list", list_id)):
+        return None
+    return (await _attach_lead_ids([doc]))[0]
+
+
 async def mark_queued(conn_id: str, lead_ids: list[str], *, only_failed: bool = False) -> None:
     """Show leads as waiting for a background push. With only_failed, already-synced leads keep their status."""
     existing = await sync_rows(conn_id, lead_ids)
@@ -110,7 +122,7 @@ async def mark_queued(conn_id: str, lead_ids: list[str], *, only_failed: bool = 
 
 async def fail_unfinished(conn_id: Optional[str], lead_ids: list[str], message: str) -> None:
     """Turn any lead still queued/syncing into a retryable failure (a push that died or skipped it)."""
-    if not conn_id:
+    if not conn_id or not lead_ids:
         return
     for lid, row in (await sync_rows(conn_id, lead_ids)).items():
         if row.get("status") in IN_PROGRESS:
@@ -120,20 +132,32 @@ async def fail_unfinished(conn_id: Optional[str], lead_ids: list[str], message: 
             )
 
 
-async def push_leads(conn: dict, connector: CrmConnector, leads: list[dict], dms_by_lead: dict[str, list[dict]],
-                     *, only_failed: bool = False) -> dict:
+async def push_leads(conn: dict, connector: CrmConnector, lead_ids: list[str],
+                     *, only_failed: bool = False, actor_id: str) -> dict:
     """Upsert each lead's company (and contacts) in the CRM. One lead failing never stops the batch.
 
     Companies are cached per domain within the run so leads sharing a domain create/update a single CRM company.
     """
+    from app.compliance.exports import contact_is_suppressed, lead_is_suppressed, matcher_for
+    from app.db.decision_makers import get_decision_makers_for_lead
+
     mapping = conn.get("mapping") or DEFAULT_MAPPING
-    existing = await sync_rows(conn["_id"], [x["_id"] for x in leads])
+    existing = await sync_rows(conn["_id"], lead_ids)
     company_by_domain: dict[str, str] = {}
     results = []
-    for lead in leads:
-        lid = lead["_id"]
+    for lid in lead_ids:
+        lead = await TABLES["leads"].get(_id=lid)
+        if not lead:
+            continue
         prev = existing.get(lid)
         if only_failed and prev and prev.get("status") == "synced":
+            results.append({"lead_id": lid, "status": "skipped"})
+            continue
+        matchers = [await matcher_for(uid) for uid in {actor_id, lead.get("user_id")} if uid]
+        if any(lead_is_suppressed(matcher, lead) for matcher in matchers):
+            await _record(conn["_id"], lid, {
+                "status": "skipped", "error": "Lead is on a suppression list", "retryable": False,
+            }, prev.get("attempts", 0) if prev else 0)
             results.append({"lead_id": lid, "status": "skipped"})
             continue
         attempts = (prev.get("attempts", 0) if prev else 0) + 1
@@ -150,8 +174,16 @@ async def push_leads(conn: dict, connector: CrmConnector, leads: list[dict], dms
                 company_by_domain[domain] = company.id
             company_id = company_by_domain[domain]
             contact_ids = []
-            for props in build_contacts(lead, dms_by_lead.get(lid, []), mapping):
-                contact_ids.append((await connector.upsert_contact(props, company_id)).id)
+            lead = await TABLES["leads"].get(_id=lid)
+            if not lead:
+                continue
+            contacts = [
+                dm for dm in await get_decision_makers_for_lead(lid)
+                if not any(contact_is_suppressed(matcher, dm) for matcher in matchers)
+            ]
+            if not any(lead_is_suppressed(matcher, lead) for matcher in matchers):
+                for props in build_contacts(lead, contacts, mapping):
+                    contact_ids.append((await connector.upsert_contact(props, company_id)).id)
             await _record(conn["_id"], lid, {"status": "synced", "company_id": company_id, "contact_ids": contact_ids,
                                              "error": None, "retryable": False}, attempts)
             results.append({"lead_id": lid, "status": "synced", "company_id": company_id, "contacts": len(contact_ids)})

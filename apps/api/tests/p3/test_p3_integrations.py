@@ -1,11 +1,14 @@
 import json
+import logging
 from datetime import datetime, timedelta
 
+import httpx
 import pytest
 
 from app.db.models import TABLES
 from app.integrations import webhooks
 from app.outreach import deps
+from app.suppression import add_suppression
 
 
 class FakePoster:
@@ -86,6 +89,31 @@ async def test_invalid_scopes_rejected(api, signup):
 
 
 # ------------------------------------------------------------------ webhooks
+async def test_configurable_webhooks_use_guarded_clients(monkeypatch, caplog):
+    from app.crm import hooks
+
+    destinations = []
+
+    def respond(request):
+        destinations.append(str(request.url))
+        return httpx.Response(204)
+
+    class FakeGuardedClient(httpx.AsyncClient):
+        def __init__(self, *, timeout, follow_redirects):
+            assert timeout > 0
+            assert follow_redirects is False
+            super().__init__(transport=httpx.MockTransport(respond), timeout=timeout, follow_redirects=follow_redirects)
+
+    assert hasattr(webhooks, "GuardedAsyncClient") and hasattr(hooks, "GuardedAsyncClient")
+    monkeypatch.setattr(webhooks, "GuardedAsyncClient", FakeGuardedClient)
+    monkeypatch.setattr(hooks, "GuardedAsyncClient", FakeGuardedClient)
+    with caplog.at_level(logging.INFO):
+        assert await webhooks.RealPoster().post("https://delivery.test/private-path", b"{}", {}) == 204
+        assert await hooks.deliver({"target_url": "https://hooks.test/private-path", "secret": "fake"}, {"event": "test"})
+    assert destinations == ["https://delivery.test/private-path", "https://hooks.test/private-path"]
+    assert "private-path" not in caplog.text
+
+
 def test_signature_roundtrip_and_tamper():
     body = b'{"a":1}'
     sig = webhooks.sign("whsec_x", 1000, body)
@@ -157,6 +185,25 @@ async def test_not_yet_due_retry_is_skipped(api, signup, poster):
     assert len(poster.calls) == 1
 
 
+async def test_webhook_delivery_errors_hide_transport_details(api, signup, poster):
+    h, uid = await signup()
+    hook, _ = await webhooks.create_webhook(uid, "https://alert.test/webhook", ["webhook.test"], validate=False)
+    marker = "private-destination-marker"
+    poster.statuses = [RuntimeError(marker), 200]
+    await webhooks.emit(uid, "webhook.test", {})
+    now = datetime.utcnow()
+    await webhooks.deliver_pending(now)
+    row = (await TABLES["webhook_deliveries"].find())[0]
+    assert row["last_error"] == "Could not reach destination"
+
+    await TABLES["webhook_deliveries"].update(row["_id"], {"last_error": marker})
+    path = f"/api/integrations/webhooks/{hook['_id']}/deliveries"
+    assert marker not in (await api.get(path, headers=h)).text
+    await webhooks.deliver_pending(now + timedelta(minutes=2))
+    delivery = (await api.get(path, headers=h)).json()["deliveries"][0]
+    assert delivery["status"] == "delivered" and delivery["last_error"] is None
+
+
 async def test_test_endpoint_and_ownership(api, signup, poster):
     ha, _ = await signup("a@t.com")
     hb, _ = await signup("b@t.com")
@@ -210,6 +257,30 @@ async def test_webhook_export_queues_leads_to_chosen_hook(api, signup, poster):
     await webhooks.deliver_pending()
     payload = json.loads(poster.calls[0][1])
     assert payload["event"] == "leads.export" and len(payload["data"]["leads"]) == 3
+
+
+async def test_integration_exports_apply_suppression_at_read_and_delivery(api, signup, poster):
+    headers, uid = await signup()
+    request_id, lead_ids = await seed(uid)
+    await TABLES["leads"].update(lead_ids[2], {"decision_makers": [{"name": "Private", "email": "dm@c0.test"}]})
+    await add_suppression(uid, "c0.test")
+    key = (await api.post("/api/integrations/api-keys", headers=headers, json={})).json()["key"]
+    public_headers = {"X-API-Key": key}
+    public = await api.get(f"/api/public/v1/requests/{request_id}/leads", headers=public_headers)
+    assert public.json()["total"] == 2
+    assert "dm@c0.test" not in public.text
+    assert (await api.get(f"/api/public/v1/leads/{lead_ids[0]}", headers=public_headers)).status_code == 404
+
+    csv = await api.get(f"/api/integrations/export/request/{request_id}.csv", headers=headers)
+    assert "x@c0.test" not in csv.text and "x@c2.test" in csv.text
+    hook = (await api.post("/api/integrations/webhooks", headers=headers, json={"url": "https://hooks.example.test/in"})).json()
+    queued = await api.post("/api/integrations/export", headers=headers, json={
+        "source": "request", "id": request_id, "destination": "webhook", "webhook_id": hook["_id"],
+    })
+    assert queued.json() == {"queued": 1, "leads": 2}
+    await add_suppression(uid, "x@c1.test")
+    await webhooks.deliver_pending()
+    assert [row["id"] for row in json.loads(poster.calls[0][1])["data"]["leads"]] == [lead_ids[2]]
 
 
 # ------------------------------------------------------------------ deps adapter

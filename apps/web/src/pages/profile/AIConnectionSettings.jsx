@@ -100,6 +100,12 @@ export default function AIConnectionSettings() {
           {connection.has_key && <span className="text-muted">{connection.providers?.find((item) => item.id === connection.provider)?.name || connection.provider}</span>}
           {connection.masked && <code className="break-all text-xs text-muted">{connection.masked}</code>}
         </div>
+        {connection.last_sample && <p className="mb-3 text-sm text-muted" role="status">
+          {connection.last_sample.outcome === 'completed'
+            ? 'The last sample completed with this setup.'
+            : 'The last sample could not complete with this setup.'}
+          {connection.last_sample.checked_at && ` ${new Date(connection.last_sample.checked_at).toLocaleString()}.`}
+        </p>}
 
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault()

@@ -4,6 +4,7 @@ from app.core.security_crypto import encrypt_secret, decrypt_secret, mask_secret
 from app.db.erasure import erase_user_data
 from app.db.users import check_email_conflict, get_user_by_id, update_user
 from app.services.auth import get_current_user
+from app.teams.store import TeamError
 from app.schemas import (
     UserOut,
     ProfileUpdate,
@@ -61,18 +62,21 @@ async def set_serper_key(
     if len(key) < 8 or any(c.isspace() for c in key):
         raise HTTPException(status_code=422, detail='Enter a Serper API key without spaces.')
     user_id = str(current_user["_id"])
-    await update_user(user_id, {"serper_api_key_encrypted": encrypt_secret(key)})
+    await update_user(user_id, {"serper_api_key_encrypted": encrypt_secret(key), "last_research_sample": None})
     return SerperKeyStatus(has_key=True, masked=mask_secret(key))
 
 
 @router.delete("/me/serper-key", response_model=SerperKeyStatus)
 async def delete_serper_key(current_user: dict = Depends(get_current_user)):
     user_id = str(current_user["_id"])
-    await update_user(user_id, {"serper_api_key_encrypted": None})
+    await update_user(user_id, {"serper_api_key_encrypted": None, "last_research_sample": None})
     return SerperKeyStatus(has_key=False, masked=None)
 
 
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(current_user: dict = Depends(get_current_user)):
     user_id = current_user["_id"]
-    await erase_user_data(str(user_id))  # the user, their requests, leads, lists and sessions
+    try:
+        await erase_user_data(str(user_id))
+    except TeamError as exc:
+        raise HTTPException(exc.status, exc.message) from None

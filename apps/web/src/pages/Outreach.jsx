@@ -21,6 +21,25 @@ function useLoad(fn) {
 }
 
 const listBoxes = () => outreachApi.mailboxes()
+const holdReasons = {
+  imap_not_configured: 'Connect IMAP to enable follow-ups.',
+  imap_check_pending: 'Waiting for the current inbox check.',
+  imap_check_failed: 'The latest inbox check failed.',
+  imap_check_missing: 'No successful inbox check has completed.',
+  imap_check_stale: 'The last successful inbox check is too old.',
+  imap_check_before_send: 'Waiting for an inbox check after the last email.',
+  smtp_outcome_unknown: 'A send is on hold until its SMTP outcome is confirmed.',
+  sending_configuration: 'Check the public unsubscribe origin and sender postal address.',
+}
+const reviewReasons = {
+  no_email: 'No work email',
+  unconfirmed_address: 'Named work address unconfirmed',
+  verification_required: 'Mailbox verification required',
+  verification_stale: 'Mailbox verification expired',
+  approval_required: 'Approval required for the current address and sequence',
+  suppressed: 'Suppressed',
+  duplicate: 'Already enrolled',
+}
 const listSeqs = () => outreachApi.sequences()
 
 function TestResult({ testing, result }) {
@@ -95,7 +114,7 @@ function MailboxDialog({ open, onClose, onSaved }) {
 
 function Preflight({ result }) {
   return (
-    <ul aria-label="DNS check results" className="mt-3 space-y-1 text-sm">
+    <ul aria-label="DNS record check results" className="mt-3 space-y-1 text-sm">
       {Object.entries(result.checks).map(([k, c]) => (
         <li key={k} className="flex flex-wrap items-center gap-2"><Pill tone={c.status === 'pass' ? 'ok' : c.status === 'warn' ? 'warn' : 'bad'}>{k.toUpperCase()}: {c.status}</Pill>{c.hint && <span className="text-muted">{c.hint}</span>}</li>
       ))}
@@ -110,6 +129,7 @@ function MailboxesPanel({ onChanged }) {
   const load = async () => { await loadBoxes(); onChanged?.() }
   const [open, setOpen] = useState(false)
   const [pre, setPre] = useState({})
+  const [polling, setPolling] = useState(null)
   const run = async (fn, ok) => {
     try { const r = await fn(); if (ok) toast.push({ type: 'success', message: ok }); return r } catch (err) { toast.push({ type: 'error', message: err.message || 'That did not work.' }) }
     return null
@@ -125,10 +145,19 @@ function MailboxesPanel({ onChanged }) {
             {boxes.map((b) => (
               <li key={b._id} className="py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0"><p className="break-all text-sm font-semibold text-ink">{b.email}</p><p className="text-xs text-muted">{b.daily_cap}/day cap{b.warmup ? ', warming up' : ''}</p></div>
+                  <div className="min-w-0">
+                    <p className="break-all text-sm font-semibold text-ink">{b.email}</p><p className="text-xs text-muted">{b.daily_cap}/day cap{b.warmup ? ', warming up' : ''}</p>
+                    {b.inbound_health && <p className="mt-1 text-xs text-warn">{holdReasons[b.inbound_health]}</p>}
+                    {b.imap_last_success_at && <p className="text-xs text-muted">Last successful inbox check {new Date(b.imap_last_success_at).toLocaleString()}</p>}
+                    {b.imap_checked_at && <p className="text-xs text-muted">Last inbox attempt {new Date(b.imap_checked_at).toLocaleString()}</p>}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {b.paused && <Pill tone="bad">Paused: {b.pause_reason || 'manual'}</Pill>}
                     {b.paused && <Button size="sm" variant="secondary" onClick={async () => { await run(() => outreachApi.resumeMailbox(b._id), 'Mailbox resumed.'); load() }}>Resume</Button>}
+                    {b.imap_host && <Button size="sm" variant="secondary" loading={polling === b._id} onClick={async () => {
+                      setPolling(b._id)
+                      try { await run(() => outreachApi.pollMailbox(b._id)); await load() } finally { setPolling(null) }
+                    }}>Check inbox</Button>}
                     <Button size="sm" variant="secondary" onClick={async () => { const r = await run(() => outreachApi.preflight(b._id)); if (r) setPre({ ...pre, [b._id]: r }) }}><ShieldCheck aria-hidden="true" className="h-4 w-4" />Check DNS</Button>
                     <Button size="sm" variant="ghost" aria-label={`Delete ${b.email}`} onClick={async () => { await run(() => outreachApi.deleteMailbox(b._id), 'Mailbox removed.'); load() }}><Trash2 aria-hidden="true" className="h-4 w-4" /></Button>
                   </div>
@@ -200,14 +229,29 @@ export function EnrollDialog({ open, onClose, contacts, sequences, lists, onDone
   const [listId, setListId] = useState('')
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState(null)
-  const target = seqId || sequences[0]?._id
+  const [approval, setApproval] = useState(false)
+  const [listReview, setListReview] = useState(null)
+  const [skipped, setSkipped] = useState([])
+  const sequence = sequences.find((s) => s._id === seqId) || sequences[0]
+  const target = sequence?._id
+  const rows = contacts?.map((contact) => ({ ...contact,
+    review_reason: !contact.email ? 'no_email' : contact.email_type !== 'work' ? 'unconfirmed_address'
+      : contact.email_status !== 'verified' || contact.email_catch_all !== false ? 'verification_required' : null,
+  })) || listReview || []
+  const eligible = rows.filter((contact) => !contact.review_reason && contact.decision_maker_id)
+  const resetReview = () => { setApproval(false); setListReview(null); setSkipped([]); setPreview(null) }
+  const close = () => { resetReview(); setListId(''); onClose() }
   const submit = async () => {
     setBusy(true)
     try {
-      const body = listId ? { list_id: listId } : { contacts }
+      const approvals = eligible.map(({ decision_maker_id, email }) => ({ decision_maker_id, email }))
+      const body = { ...(listId ? { list_id: listId } : { contacts: eligible.map(({ decision_maker_id }) => ({ decision_maker_id })) }),
+        approvals, sequence_revision: sequence.approval_revision || 0 }
       const res = await outreachApi.enroll(target, body)
+      setSkipped(res.skipped || [])
+      if (!res.enrolled && res.skipped?.length) return
       toast.push({ type: 'success', message: `Enrolled ${res.enrolled}${res.skipped?.length ? `, skipped ${res.skipped.length}` : ''}.` })
-      onDone?.(res); onClose()
+      onDone?.(res); close()
     } catch (err) {
       toast.push({ type: 'error', message: err.message || 'Could not enroll.' })
     } finally { setBusy(false) }
@@ -215,16 +259,37 @@ export function EnrollDialog({ open, onClose, contacts, sequences, lists, onDone
   const showPreview = async () => {
     try { setPreview((await outreachApi.preview(target, contacts?.[0])).steps) } catch (err) { toast.push({ type: 'error', message: err.message || 'Preview failed.' }) }
   }
+  const reviewList = async () => {
+    setBusy(true)
+    try { setListReview((await outreachApi.enrollmentCandidates(target, listId)).contacts || []) }
+    catch (err) { toast.push({ type: 'error', message: err.message || 'Could not load lead contacts.' }) }
+    finally { setBusy(false) }
+  }
   return (
-    <Dialog open={open} onClose={onClose} title="Add to a sequence">
+    <Dialog open={open} onClose={close} title="Add to a sequence">
       {sequences.length === 0 ? <p className="text-sm text-muted">Create a sequence on the Outreach page first.</p> : (
         <div className="space-y-3">
-          <div><label htmlFor="enroll-seq" className="label">Sequence</label><select id="enroll-seq" className="input" value={target} onChange={(e) => setSeqId(e.target.value)}>{sequences.map((s) => <option key={s._id} value={s._id}>{s.name}</option>)}</select></div>
-          {contacts ? <p className="text-sm text-muted">{contacts.length} contact{contacts.length === 1 ? '' : 's'} with an email selected.</p> : (
-            <div><label htmlFor="enroll-list" className="label">Lead list</label><select id="enroll-list" className="input" value={listId} onChange={(e) => setListId(e.target.value)}><option value="">Choose a list</option>{(lists || []).map((l) => <option key={l._id} value={l._id}>{l.name}</option>)}</select></div>
-          )}
+          <div><label htmlFor="enroll-seq" className="label">Sequence</label><select id="enroll-seq" className="input" value={target} onChange={(e) => { setSeqId(e.target.value); resetReview() }}>{sequences.map((s) => <option key={s._id} value={s._id}>{s.name}</option>)}</select></div>
+          {!contacts && <div><label htmlFor="enroll-list" className="label">Lead list</label><select id="enroll-list" className="input" value={listId} onChange={(e) => { setListId(e.target.value); resetReview() }}><option value="">Choose a list</option>{(lists || []).map((l) => <option key={l._id} value={l._id}>{l.name}</option>)}</select></div>}
+          {rows.length > 0 && <ul aria-label="Addresses for review" className="max-h-60 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+            {rows.map((contact) => <li key={contact.decision_maker_id} className="px-3 py-2 text-sm">
+              <span className="font-medium text-ink">{contact.name}</span>
+              {contact.email && <span className="ml-2 break-all text-muted">{contact.email}</span>}
+              {contact.review_reason && <p className="text-xs text-warn">{reviewReasons[contact.review_reason] || 'Needs review'}</p>}
+            </li>)}
+          </ul>}
+          {listReview && rows.length === 0 && <p role="status" className="text-sm text-muted">No named contacts are available in this list.</p>}
+          {skipped.length > 0 && <ul role="status" className="text-sm text-warn">{skipped.map((row, i) => <li key={row.decision_maker_id || i}>{reviewReasons[row.reason] || 'Needs review'}</li>)}</ul>}
+          {eligible.length > 0 && <label className="flex items-start gap-2 text-sm text-ink">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary-600" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
+            I approve the {eligible.length} eligible work {eligible.length === 1 ? 'address' : 'addresses'} shown for {sequence.name}.
+          </label>}
           {preview && <div className="space-y-2 rounded-xl border border-line p-3 text-sm" aria-label="Preview">{preview.map((p) => <div key={p.step}><p className="font-semibold text-ink">{p.step}. {p.subject}</p><p className="whitespace-pre-wrap text-muted">{p.body}</p>{p.missing.length > 0 && <Pill tone="warn">Missing: {p.missing.join(', ')}</Pill>}</div>)}</div>}
-          <div className="flex justify-end gap-2"><Button variant="secondary" onClick={showPreview}>Preview</Button><Button loading={busy} disabled={!contacts && !listId} onClick={submit}><Send aria-hidden="true" className="h-4 w-4" />Enroll</Button></div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={showPreview}>Preview</Button>
+            {!contacts && !listReview && <Button loading={busy} disabled={!listId} onClick={reviewList}>Review addresses</Button>}
+            {(contacts || listReview) && <Button loading={busy} disabled={!approval || eligible.length === 0} onClick={submit}><Send aria-hidden="true" className="h-4 w-4" />Enroll</Button>}
+          </div>
         </div>
       )}
     </Dialog>
@@ -276,6 +341,9 @@ function SequencesPanel({ boxes }) {
                     <Button size="sm" variant="ghost" onClick={() => setShown(shown === s._id ? null : s._id)} aria-expanded={shown === s._id}>Stats</Button>
                   </div>
                 </div>
+                {s.hold_reasons?.length > 0 && <ul className="mt-2 text-xs text-warn" aria-label="Sequence holds">
+                  {s.hold_reasons.map((reason) => <li key={reason}>{holdReasons[reason] || reviewReasons[reason] || 'Contact needs review.'}</li>)}
+                </ul>}
                 {shown === s._id && <Stats id={s._id} />}
               </li>
             ))}

@@ -1,0 +1,42 @@
+{
+  "source": "Synthetic, reusable local-place records. Coordinates and addresses are intentionally omitted.",
+  "required_country": "India",
+  "places": [
+    {
+      "id": "pumpworks-hq",
+      "brand": "Pumpworks",
+      "country": "India",
+      "website": "https://pumpworks.example",
+      "official_evidence": "https://pumpworks.example/about",
+      "expected_domain": "pumpworks.example",
+      "disposition": "accepted"
+    },
+    {
+      "id": "pumpworks-branch",
+      "brand": "Pumpworks Pune",
+      "country": "India",
+      "website": "https://pumpworks.example/locations/pune",
+      "official_evidence": "https://pumpworks.example/locations/pune",
+      "expected_domain": "pumpworks.example",
+      "disposition": "duplicate_domain"
+    },
+    {
+      "id": "pumpworks-duplicate",
+      "brand": "Pumpworks",
+      "country": "India",
+      "website": "https://www.pumpworks.example/",
+      "official_evidence": "https://pumpworks.example/about",
+      "expected_domain": "pumpworks.example",
+      "disposition": "duplicate_domain"
+    },
+    {
+      "id": "same-name-company",
+      "brand": "Pumpworks",
+      "country": "India",
+      "website": "https://another-pumpworks.example",
+      "official_evidence": "https://pumpworks.example/locations/pune",
+      "expected_domain": "another-pumpworks.example",
+      "disposition": "identity_unconfirmed"
+    }
+  ]
+}

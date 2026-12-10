@@ -33,6 +33,7 @@ class LeadRequestOut(BaseModel):
     location: str
     status: str
     failure_reason: Optional[str] = None
+    result_summary: Optional[dict] = None
     date: str
     ideal_lead_profile: Optional[str] = None
     budget_target_size: Optional[str] = None
@@ -99,6 +100,7 @@ def request_to_out(doc: dict, enrich_data: dict | None = None) -> LeadRequestOut
         location=doc.get("target_location", ""),
         status=display_status,
         failure_reason=doc.get("failure_reason") if raw_status == "Failed" else None,
+        result_summary=doc.get("result_summary"),
         date=date_str,
         ideal_lead_profile=doc.get("ideal_lead_profile"),
         budget_target_size=doc.get("budget_target_size"),

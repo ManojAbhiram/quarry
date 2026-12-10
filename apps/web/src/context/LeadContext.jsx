@@ -161,7 +161,7 @@ export function LeadProvider({ children }) {
         email: cleanedLead.email || cleanedLead.contact_email || '',
         phone: cleanedLead.phone || cleanedLead.contact_phone || null,
         source_url: cleanedLead.url || cleanedLead.source_url || null,
-        match_score: Number(cleanedLead.match_score || 0),
+        match_score: cleanedLead.match_score == null ? null : Number(cleanedLead.match_score),
       };
     });
 
@@ -178,6 +178,9 @@ export function LeadProvider({ children }) {
 
     return {
       request_id: leadDoc.request_id || requestId,
+      status: leadDoc.status,
+      failure_reason: leadDoc.failure_reason,
+      result_summary: leadDoc.result_summary,
       request_summary: leadDoc.request_summary || `Found ${leads.length} leads for request`,
       leads,
       competitors: leadDoc.competitors || [],

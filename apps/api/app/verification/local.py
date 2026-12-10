@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
+import dns.exception
 import dns.resolver  # dnspython
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-']+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}$")
@@ -44,13 +46,47 @@ def is_disposable(domain: str) -> bool:
 
 
 def is_role_account(local: str) -> bool:
-    return (local or "").lower() in ROLE_LOCALS
+    return (local or "").lower().split('+', 1)[0] in ROLE_LOCALS
 
 
 def get_mx_records(domain: str) -> list[str]:
-    """MX hostnames for `domain`, lowest preference first. Empty when there are none or the lookup fails."""
+    """MX hostnames, preserving the empty exchange of a Null MX."""
     try:
         answers = dns.resolver.resolve(domain, "MX", lifetime=5)
         return [str(r.exchange).rstrip(".") for r in sorted(answers, key=lambda r: r.preference)]
-    except Exception:
+    except dns.resolver.NXDOMAIN:
         return []
+
+
+@dataclass(frozen=True)
+class MailRoute:
+    host: str | None
+    method: str
+    reason: str
+    inconclusive: bool = False
+
+
+def get_mail_route(domain: str) -> MailRoute:
+    try:
+        hosts = get_mx_records(domain)
+    except dns.resolver.NoAnswer:
+        # RFC 5321 implicit MX applies only in the absence of an MX RRset.
+        temporary_failure = False
+        for kind in ('A', 'AAAA'):
+            try:
+                if dns.resolver.resolve(domain, kind, lifetime=5):
+                    return MailRoute(domain, 'dns_implicit_mx', 'Implicit mail route found')
+            except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+                continue
+            except dns.exception.DNSException:
+                temporary_failure = True
+        if temporary_failure:
+            return MailRoute(None, 'dns_implicit_mx', 'Mail routing DNS lookup did not complete', True)
+    except dns.exception.DNSException:
+        return MailRoute(None, 'dns_mx', 'Mail routing DNS lookup did not complete', True)
+    else:
+        if hosts and hosts[0]:
+            return MailRoute(hosts[0], 'dns_mx', 'MX record found')
+        if hosts:
+            return MailRoute(None, 'dns_mx', 'Null MX indicates that the domain does not receive mail')
+    return MailRoute(None, 'dns_mx', 'No MX or implicit mail route was found')

@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
 import Header from './Header'
 import Sidebar from './sidebar/Sidebar'
@@ -22,7 +23,9 @@ export default function Layout() {
             <div className="absolute inset-0 opacity-40 [background-image:radial-gradient(rgb(var(--p-500)/0.22)_1px,transparent_1px)] [background-size:26px_26px] [mask-image:radial-gradient(ellipse_at_top,black,transparent_72%)] dark:opacity-30" />
           </div>
           <div className="relative z-10 h-full w-full animate-fade-in">
-            <Outlet />
+            <Suspense fallback={<p role="status" className="p-6 text-sm text-muted">Loading page…</p>}>
+              <Outlet />
+            </Suspense>
           </div>
         </main>
       </div>

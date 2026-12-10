@@ -94,6 +94,23 @@ describe('api session refresh', () => {
     await Promise.all([api.get('/a'), api.get('/b')])
     expect(fetch.mock.calls.filter(([u]) => u.endsWith('/auth/refresh'))).toHaveLength(1)
   })
+
+  it('acquires a browser-wide lock before sending the refresh request', async () => {
+    let release
+    const request = vi.fn((_name, run) => new Promise((resolve) => {
+      release = () => resolve(run())
+    }))
+    vi.stubGlobal('navigator', { locks: { request } })
+    fetch.mockReturnValueOnce(json(401, {}))
+    fetch.mockReturnValueOnce(json(200, {}))
+    fetch.mockReturnValueOnce(json(200, { name: 'Asha' }))
+    const response = api.get('/users/me')
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('quarry-session-refresh', expect.any(Function)))
+    expect(fetch).toHaveBeenCalledTimes(1)
+    release()
+    await expect(response).resolves.toEqual({ name: 'Asha' })
+    expect(loggedOut).toBe(false)
+  })
 })
 
 describe('api cookie auth and CSRF', () => {

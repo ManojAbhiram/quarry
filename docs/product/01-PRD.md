@@ -6,8 +6,8 @@
 |---|---|
 | **Product** | Quarry, AI-assisted B2B lead generation |
 | **Document** | Product Requirements Document (PRD) |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-10 |
 | **Status** | Core capabilities implemented; provider setup limitations and launch requirements remain |
 | **Owner** | Manoj Abhiram |
 
@@ -32,6 +32,10 @@ a cost estimate before any spend, and a compliance layer built in from the start
 tells you how sure it is about each email and where each fact came from, and lets you send to them from your own
 mailbox or hand them to your CRM, without surprise bills and without leaving a trail of personal data you cannot
 delete."
+
+## Lead quality and run outcomes
+
+Discovery separates qualified companies, records needing review, and excluded candidates. Required location and industry are evaluated against available first-party evidence before contact discovery. A result explains whether the run reached the target, stopped with partial results, found no matches, or failed at an essential provider stage. Users can run a bounded sample to check their configured providers.
 
 # 2. Problem and opportunity
 
@@ -118,11 +122,11 @@ Priority key: **P0** launch-critical, **P1** important, **P2** later. Status: **
 |---|---|---|---|
 | FR‑A1 | Email and password registration and login | P0 | Built |
 | FR‑A2 | Google sign-in via a server-side redirect flow | P1 | Built |
-| FR‑A3 | Password reset by email link | P0 | Built |
+| FR‑A3 | Single-use password reset by email link, with existing session revocation | P0 | Built |
 | FR‑A4 | HttpOnly cookie sessions with rotating refresh tokens and CSRF protection on writes | P0 | Built |
 | FR‑A5 | Bearer-token access for API clients | P1 | Built |
 | FR‑A6 | Rate limiting on login, register and reset; uniform error messages | P0 | Built |
-| FR‑A7 | Delete account, requests, research data, lists, and sessions; automation and external copies require separate cleanup | P0 | Partial |
+| FR‑A7 | Delete the account and its Quarry-owned research, lists, sessions, jobs, and automation. Transfer ownership of any shared workspace with a sole owner before deletion | P0 | Built |
 | FR‑A8 | Encrypted personal Serper and direct AI connections with primary and optional fast models | P0 | Implemented for all six supported providers |
 | FR‑A9 | Six-stop introduction for new password and Google accounts, with persisted resume, completion, and dismissal | P1 | Built |
 
@@ -172,7 +176,7 @@ presented as an access token is rejected. Logout deletes the server-side session
 | FR‑X2 | Export companies, competitors, decision makers and lists as CSV, XLSX or PDF | P0 | Built |
 | FR‑X3 | CSV carries a source-notice line and opt-out instruction | P1 | Built |
 | FR‑X4 | Share requests and lists with a workspace (read access for teammates) | P1 | Built |
-| FR‑X5 | Standard server company, contact, and list exports apply owner suppression checks; local CSV and integration handoffs require separate review | P0 | Partial |
+| FR‑X5 | Apply suppression to server exports, including single-company CSV, public API reads, lead webhooks, and CRM pushes | P0 | Built |
 
 ## 5.5 Outreach (FR-O)
 
@@ -220,9 +224,9 @@ presented as an access token is rejected. Logout deletes the server-side session
 
 | ID | Requirement | Pri | Status |
 |---|---|---|---|
-| FR‑C1 | Owner-scoped suppression ledger checked before supported enrichment, standard server exports, and send operations | P0 | Built |
+| FR‑C1 | Owner-scoped suppression ledger checked before supported enrichment, exports, integration handoffs, and sending | P0 | Built |
 | FR‑C2 | Public opt-out page and signed opt-out links | P0 | Built |
-| FR‑C3 | Owner-scoped erasure of matching decision makers and company contact fields; external copies and outreach history require separate handling | P0 | Partial |
+| FR‑C3 | Owner-scoped erasure by email clears matching research, outreach enrollments and messages, and stored webhook copies | P0 | Built |
 | FR‑C4 | Audit log of compliance-relevant actions | P0 | Built |
 | FR‑C5 | 30-day retention purge for rejected and unpromoted leads | P1 | Built |
 | FR‑C6 | Reject and restore a lead | P1 | Built |
@@ -256,7 +260,7 @@ presented as an access token is rejected. Logout deletes the server-side session
 
 1. The recipient clicks Unsubscribe in the footer or the one-click header.
 2. A signed token adds them to the sender's suppression ledger and records an audit entry.
-3. Supported enrichment, standard server exports, and future sends check that sender's suppressions. The account owner can erase matching research contact data; other accounts and external copies need separate handling.
+3. Enrichment, exports, integration handoffs, and future sends check the relevant suppression ledger. The account owner can erase matching research contacts, outreach history, and stored webhook copies. Handle copies already sent to external systems there.
 
 # 7. Non-functional requirements
 
@@ -270,10 +274,10 @@ presented as an access token is rejected. Logout deletes the server-side session
 | **Performance** | A run returns a request id immediately; long work is off the request path | Built. Run duration is **not yet measured**; the "about 6 minutes" figure in early mockups is an estimate |
 | **Scalability** | Single instance on SQLite | Fine for a pilot; Postgres is the scale-out path |
 | **Privacy** | Third-party personal data deletable by request, lead, account | Built |
-| **Accessibility** | Keyboard focus trap and Escape in dialogs, labelled controls, status never conveyed by colour alone | Built; formal contrast audit pending |
+| **Accessibility** | Keyboard focus trap and Escape in dialogs, labelled controls, status never conveyed by colour alone | Built. Core accent and badge contrast is covered for seven palettes in both themes. Formal screen-reader review is pending |
 | **Browser support** | Current evergreen browsers; responsive to phone width | Built |
-| **Observability** | Structured logs; failure reasons surfaced to the user; audit log | Built; no metrics or tracing backend yet |
-| **Maintainability** | CI runs ruff, pytest, eslint, vitest and a production build | Built |
+| **Observability** | Structured logs, visible failure reasons, audit log, readiness endpoint, queue and estimated spend reporting | Built. Hosted monitoring and paging need configuration |
+| **Maintainability** | CI runs ruff, pytest, eslint, Vitest, a production build, Chromium smoke tests and security scans | Configured |
 
 # 8. Success metrics
 
@@ -325,8 +329,6 @@ The foundation, data trust, outreach, and growth modules are implemented with th
 | Legal review: data-broker status, legitimate-interest assessment, DPA, subprocessors | Compliance | P0 |
 | Exercise real services end to end (personal Serper and AI connections, email verification, SMTP and IMAP, HubSpot) | Verification | P0 |
 | Review protected metadata billing evidence before enabling model setup for additional AI providers | Integration policy | P1 |
-| Re-check shared work with two accounts in one organization | QA | P3 |
-| Response-size cap in the scraper | Hardening | P3 |
 | Customer interviews and a concierge pilot to validate persona, niche and price | Discovery | P0 |
 | Postgres and multi-worker queue | Scale | P2 |
 | Salesforce, Pipedrive, Zapier and Make connectors; browser extension | Growth | P2 |

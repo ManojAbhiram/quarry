@@ -15,6 +15,7 @@ from app.db.leads import get_leads_by_ids
 from app.db.models import TABLES
 from app.outreach import deps, dnscheck, inbound, logic, service
 from app.services.auth import get_current_user
+from app.suppression import load_matcher
 
 router = APIRouter(prefix="/outreach", tags=["outreach"])
 public_router = APIRouter(prefix="/public", tags=["outreach-public"])
@@ -86,13 +87,24 @@ class ContactIn(BaseModel):
     title: Optional[str] = None
     company: Optional[str] = None
     lead_id: Optional[str] = None
+    decision_maker_id: Optional[str] = None
     timezone: Optional[str] = None
 
 
-class EnrollIn(BaseModel):
-    contacts: list[ContactIn] = []
+class CandidateSelection(BaseModel):
     lead_ids: list[str] = []
     list_id: Optional[str] = None
+
+
+class ContactApproval(BaseModel):
+    decision_maker_id: str
+    email: str
+
+
+class EnrollIn(CandidateSelection):
+    contacts: list[ContactIn] = []
+    approvals: list[ContactApproval] = []
+    sequence_revision: int | None = None
 
 
 class PreviewIn(BaseModel):
@@ -167,14 +179,22 @@ async def mailbox_preflight(box_id: str, user: dict = Depends(get_current_user))
 @_wrap
 async def poll_now(box_id: str, user: dict = Depends(get_current_user)):
     box = await service.get_owned(_boxes, box_id, _uid(user))
-    return {"processed": await inbound.poll_mailbox(box)}
+    processed = await inbound.poll_mailbox(box)
+    return {'processed': processed, 'mailbox': _ser(service.mailbox_public(await service.get_owned(_boxes, box_id, _uid(user))))}
 
 
 # ---------------------------------------------------------------- sequences
 @router.get("/sequences")
 async def list_sequences(user: dict = Depends(get_current_user)):
     seqs = await _seqs.find(_seqs.model.user_id == _uid(user), order_by=_seqs.model.id)
-    return {"sequences": [_ser(s) for s in seqs]}
+    rows = await _enr.find(_enr.model.user_id == _uid(user), _enr.model.status.in_((service.ACTIVE, 'needs_review')))
+    holds: dict[str, set] = {}
+    for row in rows:
+        claim = row.get('send_claim') or {}
+        reason = 'smtp_outcome_unknown' if claim.get('state') in ('pending', 'uncertain') else row.get('hold_reason')
+        if reason:
+            holds.setdefault(row['sequence_id'], set()).add(reason)
+    return {'sequences': [_ser(s) | {'hold_reasons': sorted(holds.get(s['_id'], ()))} for s in seqs]}
 
 
 @router.post("/sequences", status_code=201)
@@ -237,12 +257,40 @@ async def contacts_from_leads(user_id: str, lead_ids: list[str]) -> list[dict]:
     for lead in await get_leads_by_ids(lead_ids, user_id):
         lid = str(lead.get("_id") or lead.get("id"))
         company = lead.get("title") or ""
-        dms = [d for d in await get_decision_makers_for_lead(lid) if d.get("email")]
-        for d in dms:
-            out.append({"email": d["email"], "name": d.get("name"), "title": d.get("title"), "company": company, "lead_id": lid})
-        if not dms and lead.get("email"):
-            out.append({"email": lead["email"], "name": "", "title": "", "company": company, "lead_id": lid})
+        for d in await get_decision_makers_for_lead(lid):
+            out.append({**d, 'decision_maker_id': d['_id'], 'company': company, 'lead_id': lid,
+                        'company_url': lead.get('url')})
     return out
+
+
+async def selected_leads(body: CandidateSelection, user_id: str) -> list[str]:
+    lead_ids = list(body.lead_ids)
+    if body.list_id:
+        from app.db import lead_lists as db_lists
+
+        lst = await db_lists.get_lead_list_by_id(body.list_id, user_id)
+        if not lst:
+            raise LookupError('list not found')
+        lead_ids += lst.get('lead_ids', [])
+    return list(dict.fromkeys(lead_ids))
+
+
+@router.post('/sequences/{seq_id}/enrollment-candidates')
+@_wrap
+async def candidates(seq_id: str, body: CandidateSelection, user: dict = Depends(get_current_user)):
+    uid = _uid(user)
+    await service.get_owned(_seqs, seq_id, uid)
+    matcher = await load_matcher(uid)
+    now = datetime.utcnow()
+    rows = []
+    for contact in await contacts_from_leads(uid, await selected_leads(body, uid)):
+        suppressed = matcher.matches(contact.get('email')) or matcher.matches(contact.get('company_url'))
+        rows.append({k: contact.get(k) for k in ('decision_maker_id', 'name', 'title', 'company', 'email_status',
+                                                 'email_checked_at', 'email_type')} | {
+            'email': None if suppressed else contact.get('email'),
+            'review_reason': 'suppressed' if suppressed else service.contact_review_reason(contact, now),
+        })
+    return {'contacts': rows}
 
 
 @router.post("/sequences/{seq_id}/enroll")
@@ -250,20 +298,16 @@ async def contacts_from_leads(user_id: str, lead_ids: list[str]) -> list[dict]:
 async def enroll(seq_id: str, body: EnrollIn, user: dict = Depends(get_current_user)):
     uid = _uid(user)
     seq = await service.get_owned(_seqs, seq_id, uid)
+    if body.sequence_revision is not None and body.sequence_revision != int(seq.get('approval_revision') or 0):
+        raise service.OutreachError('The sequence changed. Review it again before enrolling contacts.')
     contacts = [c.model_dump() for c in body.contacts]
-    lead_ids = list(body.lead_ids)
-    if body.list_id:
-        from app.db import lead_lists as db_lists
-
-        lst = await db_lists.get_lead_list_by_id(body.list_id, uid)
-        if not lst:
-            raise LookupError("list not found")
-        lead_ids += lst.get("lead_ids", [])
+    lead_ids = await selected_leads(body, uid)
     if lead_ids:
         contacts += await contacts_from_leads(uid, lead_ids)
     if not contacts:
         raise service.OutreachError("no contacts to enroll")
-    return await service.enroll(uid, seq, contacts)
+    return await service.enroll(uid, seq, contacts, approvals={a.decision_maker_id: a.email.strip().lower()
+                                                               for a in body.approvals})
 
 
 # ---------------------------------------------------------------- public
@@ -285,9 +329,11 @@ async def do_unsubscribe(data: dict) -> None:
     await service.stop_enrollments_for(owner, email, "unsubscribed")
     if enr:
         last = int(enr.get("step_index") or 1) - 1
-        await _msgs.insert({"enrollment_id": enr["_id"], "direction": "unsubscribe", "message_id": None,
-                            "step": max(0, last), "created_at": datetime.utcnow(), "user_id": owner})
-    await service._emit(owner, "outreach.unsubscribe", {"email": email})
+        if await service.record_enrollment_message({
+            "enrollment_id": enr["_id"], "direction": "unsubscribe", "message_id": None,
+            "step": max(0, last), "created_at": datetime.utcnow(), "user_id": owner,
+        }):
+            await service._emit(owner, "outreach.unsubscribe", {"email": email})
 
 
 @public_router.get("/unsubscribe/{token}")
@@ -316,6 +362,8 @@ async def open_pixel(token: str):
     if data:
         enr = await _enr.get(_id=data["e"])
         if enr:
-            await _msgs.insert({"enrollment_id": enr["_id"], "direction": "open", "message_id": None, "step": data["s"],
-                                "created_at": datetime.utcnow(), "user_id": enr["user_id"]})
+            await service.record_enrollment_message({
+                "enrollment_id": enr["_id"], "direction": "open", "message_id": None, "step": data["s"],
+                "created_at": datetime.utcnow(), "user_id": enr["user_id"],
+            })
     return Response(_GIF, media_type="image/gif", headers={"Cache-Control": "no-store"})

@@ -8,5 +8,7 @@ logging.basicConfig(
         logging.StreamHandler(sys.stdout)
     ]
 )
+# HTTPX includes complete outbound URLs in its request summaries.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 logger = logging.getLogger("quarry")

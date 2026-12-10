@@ -7,6 +7,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
+from app.compliance.exports import contact_is_suppressed, lead_is_suppressed, matcher_for
 from app.db import lead_lists as db_lists
 from app.db.models import TABLES
 from app.integrations import apikeys, webhooks
@@ -124,6 +125,9 @@ async def hook_deliveries(hook_id: str, user: dict = Depends(get_current_user)):
     if not await _hooks.get(_id=hook_id, user_id=_uid(user)):
         raise HTTPException(404, "Webhook not found")
     rows = await _deliveries.find(_deliveries.model.webhook_id == hook_id, order_by=_deliveries.model.id, limit=50)
+    for row in rows:
+        if "last_error" in row:
+            row["last_error"] = webhooks.delivery_error(row["last_error"])
     return {"deliveries": [clean({k: v for k, v in r.items() if k != "payload"}) for r in rows]}
 
 
@@ -136,17 +140,28 @@ class ExportIn(BaseModel):
 
 
 async def leads_for_source(user_id: str, source: str, source_id: str) -> list[dict]:
+    matcher = await matcher_for(user_id)
     if source == "request":
         req = await _requests.get(_id=source_id, user_id=user_id)
         if not req:
             raise HTTPException(404, "Request not found")
-        return await _leads.find(_leads.model.request_id == source_id, _leads.model.user_id == user_id)
-    lst = await db_lists.get_lead_list_by_id(source_id, user_id)
-    if not lst:
-        raise HTTPException(404, "List not found")
-    from app.db.leads import get_leads_by_ids
+        leads = await _leads.find(_leads.model.request_id == source_id, _leads.model.user_id == user_id)
+    else:
+        lst = await db_lists.get_lead_list_by_id(source_id, user_id)
+        if not lst:
+            raise HTTPException(404, "List not found")
+        from app.db.leads import get_leads_by_ids
 
-    return await get_leads_by_ids(lst.get("lead_ids", []), user_id)
+        leads = await get_leads_by_ids(lst.get("lead_ids", []), user_id)
+    return [_public_lead(lead, matcher) for lead in leads if not lead_is_suppressed(matcher, lead)]
+
+
+def _public_lead(lead: dict, matcher) -> dict:
+    if lead.get("decision_makers"):
+        return {**lead, "decision_makers": [
+            dm for dm in lead["decision_makers"] if not contact_is_suppressed(matcher, dm)
+        ]}
+    return lead
 
 
 def _csv_response(source: str, source_id: str, leads: list[dict]) -> Response:
@@ -189,20 +204,35 @@ async def pub_request_leads(request_id: str, limit: int = Query(50, ge=1, le=200
         raise HTTPException(404, "Request not found")
     rows = await _leads.find(_leads.model.request_id == request_id, _leads.model.user_id == key["user_id"],
                              order_by=_leads.model.match_score.desc())
-    return {"data": [clean(r) for r in rows[offset:offset + limit]], "total": len(rows)}
+    matcher = await matcher_for(key["user_id"])
+    rows = [r for r in rows if not lead_is_suppressed(matcher, r)]
+    return {"data": [clean(_public_lead(r, matcher)) for r in rows[offset:offset + limit]], "total": len(rows)}
 
 
 @public_v1.get("/leads/{lead_id}")
 async def pub_lead(lead_id: str, key: dict = require_scope("read:leads")):
     lead = await _leads.get(_id=lead_id, user_id=key["user_id"])
-    if not lead:
+    matcher = await matcher_for(key["user_id"])
+    if not lead or lead_is_suppressed(matcher, lead):
         raise HTTPException(404, "Lead not found")
-    return clean(lead)
+    return clean(_public_lead(lead, matcher))
 
 
 @public_v1.get("/lists")
 async def pub_lists(key: dict = require_scope("read:lists")):
-    return {"data": [clean(d) for d in await db_lists.get_lead_lists_for_user(key["user_id"])]}
+    uid = key["user_id"]
+    lists = await db_lists.get_lead_lists_for_user(uid)
+    matcher = await matcher_for(uid)
+    if len(matcher):
+        from app.db.leads import get_leads_by_ids
+
+        lead_ids = list({lid for doc in lists for lid in doc.get("lead_ids", [])})
+        visible = {
+            lead["_id"] for lead in await get_leads_by_ids(lead_ids, uid) if not lead_is_suppressed(matcher, lead)
+        }
+        for doc in lists:
+            doc["lead_ids"] = [lid for lid in doc.get("lead_ids", []) if lid in visible]
+    return {"data": [clean(d) for d in lists]}
 
 
 @public_v1.get("/lists/{list_id}/leads")

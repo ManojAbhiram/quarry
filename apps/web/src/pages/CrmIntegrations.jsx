@@ -11,10 +11,11 @@ const STATUS_STYLE = {
   synced: 'bg-ok-soft text-ok ring-ok/20',
   failed: 'bg-bad-soft text-bad ring-bad/20',
   not_synced: 'bg-head text-muted ring-line',
+  skipped: 'bg-head text-muted ring-line',
   queued: 'bg-head text-muted ring-line',
   syncing: 'bg-primary-50 text-primary-800 ring-primary-500/20 dark:bg-primary-950/60 dark:text-primary-300',
 }
-const STATUS_LABEL = { synced: 'Synced', failed: 'Failed', not_synced: 'Not synced', queued: 'Queued', syncing: 'Syncing' }
+const STATUS_LABEL = { synced: 'Synced', failed: 'Failed', not_synced: 'Not synced', queued: 'Queued', syncing: 'Syncing', skipped: 'Skipped' }
 const POLL_MS = 1500
 const JOB_DONE = ['succeeded', 'failed', 'cancelled']
 
@@ -261,7 +262,7 @@ function Push({ canPush }) {
       {syncError && <p role="alert" className="rounded-xl bg-bad-soft p-3 text-sm font-medium text-bad">{syncError}</p>}
       {sync && !loadingSync && (
         <>
-          <p className="text-sm text-muted" aria-live="polite">{sync.counts.synced} synced · {sync.counts.failed} failed · {sync.counts.not_synced} not synced{sync.counts.in_progress > 0 ? ` · ${sync.counts.in_progress} in progress` : ''}</p>
+          <p className="text-sm text-muted" aria-live="polite">{sync.counts.synced} synced · {sync.counts.failed} failed · {sync.counts.not_synced} not synced{sync.counts.skipped > 0 ? ` · ${sync.counts.skipped} skipped` : ''}{sync.counts.in_progress > 0 ? ` · ${sync.counts.in_progress} in progress` : ''}</p>
           <ul className="divide-y divide-line rounded-xl border border-line" aria-label="Sync status per lead">
             {sync.leads.map((l) => (
               <li key={l.lead_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">

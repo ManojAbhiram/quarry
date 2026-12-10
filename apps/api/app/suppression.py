@@ -77,22 +77,23 @@ class SuppressionMatcher:
         return len(self._values)
 
 
-async def load_matcher(owner_id: str) -> SuppressionMatcher:
-    rows = await _table.find(Suppression.owner_id == str(owner_id))
+async def load_matcher(owner_id: str, *, session=None) -> SuppressionMatcher:
+    rows = await _table.find(Suppression.owner_id == str(owner_id), session=session)
     return SuppressionMatcher(r["value"] for r in rows)
 
 
-async def is_suppressed(owner_id: str, email: str) -> bool:
+async def is_suppressed(owner_id: str, email: str, *, session=None) -> bool:
     """True if `email` (or its domain, or a parent domain) is on the owner's ledger."""
     if not email:
         return False
-    return (await load_matcher(owner_id)).matches(email)
+    return (await load_matcher(owner_id, session=session)).matches(email)
 
 
-async def add_suppression(owner_id: str, email_or_domain: str, reason: str = "", source: str = "manual") -> dict:
+async def add_suppression(owner_id: str, email_or_domain: str, reason: str = "", source: str = "manual", *,
+                          session=None) -> dict:
     """Add an email or domain. Idempotent: adding an existing entry returns it unchanged."""
     kind, value = normalize(email_or_domain)
-    existing = await _table.get(owner_id=str(owner_id), value=value)
+    existing = await _table.get(owner_id=str(owner_id), value=value, session=session)
     if existing:
         return existing
     doc = {
@@ -100,7 +101,7 @@ async def add_suppression(owner_id: str, email_or_domain: str, reason: str = "",
         "reason": (reason or "").strip()[:300], "source": source if source in SOURCES else "manual",
         "created_at": datetime.utcnow(),
     }
-    doc["_id"] = await _table.insert(doc)
+    doc["_id"] = await _table.insert(doc, session=session)
     return doc
 
 

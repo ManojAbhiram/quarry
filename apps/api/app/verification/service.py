@@ -54,43 +54,48 @@ async def verify(email: str, config: VerifierConfig | None = None) -> Verificati
         return VerificationResult(email, "risky", f"'{domain}' is a disposable email provider", "disposable")
 
     loop = asyncio.get_running_loop()
-    mx_hosts = await loop.run_in_executor(None, local.get_mx_records, domain)
-    if not mx_hosts:
-        return VerificationResult(email, "invalid", f"No MX records for domain '{domain}'", "dns_mx")
+    route = await loop.run_in_executor(None, local.get_mail_route, domain)
+    if not route.host:
+        return VerificationResult(email, 'risky' if route.inconclusive else 'invalid', route.reason, route.method)
 
     provider_note = ""
     if config.provider is not None:
         try:
             pr = await config.provider.verify(email)
             status, reason = _role_downgrade(pr.status, pr.reason, local_part)
+            if pr.catch_all and status in ('verified', 'likely'):
+                status, reason = 'risky', 'The domain accepts any mailbox address'
             return VerificationResult(
                 email, status, reason, f"provider:{config.provider.name}",  # type: ignore[arg-type]
                 catch_all=pr.catch_all, provider=config.provider.name,
             )
         except ProviderError as exc:
-            logger.warning("Email provider %s failed, using local checks: %s", config.provider.name, exc)
-            provider_note = f" ({exc}; used free checks instead)"
+            logger.warning('Email provider %s failed (%s), using local checks', config.provider.name, exc.category)
+            failure = {'credentials': 'verification provider rejected the API key',
+                       'rate_limited': 'verification provider rate limit reached'}.get(
+                           exc.category, 'verification provider unavailable')
+            provider_note = f' ({failure}; used free checks instead)'
 
     status = "likely"
-    reason = f"MX record found for '{domain}'; mailbox not probed"
-    method = "dns_mx"
+    reason = f'{route.reason}; mailbox not probed'
+    method = route.method
     catch_all: bool | None = None
 
     if config.smtp_probe:
         try:
-            outcome = await asyncio.wait_for(loop.run_in_executor(None, smtp.probe, mx_hosts[0], email), timeout=20)
+            outcome = await asyncio.wait_for(loop.run_in_executor(None, smtp.probe, route.host, email), timeout=20)
         except asyncio.TimeoutError:
             outcome = smtp.SmtpOutcome(None, None, "SMTP probe timed out")
         catch_all = outcome.catch_all
         method = "smtp_rcpt"
         if outcome.accepted is False:
             status, reason = "invalid", outcome.reason
-        elif outcome.accepted and outcome.catch_all:
+        elif outcome.accepted and outcome.catch_all is not False:
             status, reason = "risky", f"{outcome.reason}; cannot confirm the mailbox exists"
         elif outcome.accepted:
             status, reason = "verified", outcome.reason
         else:
-            status, reason = "likely", f"MX record found for '{domain}'; {outcome.reason}"
+            status, reason = 'risky', outcome.reason
 
     status, reason = _role_downgrade(status, reason, local_part)
     return VerificationResult(email, status, reason + provider_note, method, catch_all=catch_all)  # type: ignore[arg-type]

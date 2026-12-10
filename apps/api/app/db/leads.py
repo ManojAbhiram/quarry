@@ -5,10 +5,11 @@ from sqlalchemy import func, select
 
 from app.core.discovery_quality import is_named_contact, is_qualified_company
 from app.core.logger import logger
+from app.core.utils import canonical_host
 from app.crm.hooks import schedule_event
 from app.db import engine as _engine
 from app.db.companies import get_company_by_id, upsert_company
-from app.db.decision_makers import insert_decision_maker_if_new
+from app.db.decision_makers import EMAIL_FIELDS, insert_decision_maker_if_new
 from app.db.lead_enrichments import upsert_lead_enrichment
 from app.db.models import TABLES, Lead as LeadRow
 from app.compliance.region import infer_region
@@ -111,6 +112,9 @@ async def save_enriched_leads_to_db(
                 "email": item.get("contact_email") or None,
                 "phone": item.get("contact_phone") or None,
                 "match_score": match_score_float,
+                "qualification_status": item.get("qualification_status"),
+                "qualification_reason": item.get("qualification_reason"),
+                "company_origin": item.get("company_origin"),
                 "lead_type": "enriched",
                 "enrichment_status": "enriched",
                 "snippet": item.get("buying_signals") or item.get("description") or None,
@@ -136,14 +140,16 @@ async def save_enriched_leads_to_db(
                 await _leads.update(lead_id, lead_doc)
             else:
                 lead_id = await _leads.insert({**lead_doc, "created_at": now})
-                schedule_event(user_id, "lead.created", {"lead": {"id": lead_id, "title": lead_doc["title"], "url": lead_url, "email": lead_doc.get("email"), "match_score": match_score_float}})
+                if item.get("qualification_status") != "needs_review":
+                    schedule_event(user_id, "lead.created", {"lead": {"id": lead_id, "title": lead_doc["title"], "url": lead_url, "email": lead_doc.get("email"), "match_score": match_score_float}})
         except Exception as exc:
             logger.warning("Failed to upsert lead (url=%s) to leads table: %s", lead_url, exc)
 
         company_id: str | None = None
         try:
             # upsert_company dedupes by canonical domain: exactly one company record per domain across requests.
-            company_id = await upsert_company(item)
+            if item.get("qualification_status") != "needs_review" and item.get("company_origin") != "provided":
+                company_id = await upsert_company(item)
             if company_id:
                 logger.info("Company dedup check: domain resolved to company_id=%s for url=%s", company_id, lead_url)
         except Exception as exc:
@@ -193,6 +199,16 @@ async def count_leads_for_request(request_id: str) -> int:
         return (await s.execute(stmt)).scalar_one()
 
 
+async def get_pipeline_dispositions(request_id: str, user_id: str) -> dict[str, str]:
+    """Return the owner's saved company dispositions for a resumable run."""
+    rows = await _leads.find(LeadRow.request_id == request_id, LeadRow.user_id == user_id)
+    return {
+        host: row["qualification_status"]
+        for row in rows
+        if row.get("qualification_status") and (host := canonical_host(row.get("url")))
+    }
+
+
 async def count_enriched_leads_by_request(
     request_ids: list[str], *, discovery_request_ids: set[str] | None = None,
 ) -> dict[str, dict]:
@@ -225,7 +241,9 @@ async def count_enriched_leads_by_request(
     return out
 
 
-async def get_normalized_leads_for_request(request_id: str, *, qualified_only: bool = False) -> list[dict]:
+async def get_normalized_leads_for_request(
+    request_id: str, *, qualified_only: bool = False, include_review: bool = False,
+) -> list[dict]:
     """
     Fetch normalized leads joined with enrichment, company, and decision-maker data.
     Returns an empty list if no normalized leads exist (caller should fall back to embedded).
@@ -244,7 +262,8 @@ async def get_normalized_leads_for_request(request_id: str, *, qualified_only: b
 
     combined = []
     for nl in raw_leads:
-        if qualified_only and not is_qualified_company(nl):
+        is_review = nl.get("qualification_status") == "needs_review"
+        if qualified_only and not (is_qualified_company(nl) or (include_review and is_review)):
             continue
         lead_id = nl["_id"]
         enrichment = await get_enrichment_for_lead(lead_id)
@@ -263,15 +282,14 @@ async def get_normalized_leads_for_request(request_id: str, *, qualified_only: b
                 "recent_activity_summary": d.get("recent_activity_summary"),
                 "recent_posts": d.get("recent_posts") or [],
                 "id": d.get("_id"),
-                "email_status": d.get("email_status"),
-                "email_checked_at": d.get("email_checked_at"),
-                "email_status_reason": d.get("email_status_reason"),
+                **{field: d.get(field) for field in EMAIL_FIELDS},
                 "provenance": d.get("provenance") or {},
             }
             for d in raw_dms
         ]
 
         score = nl.get("match_score")
+        facts = (enrichment or {}).get("company_facts")
         region = (
             {"region": nl.get("region"), "note": nl.get("region_note")}
             if nl.get("region")
@@ -296,16 +314,18 @@ async def get_normalized_leads_for_request(request_id: str, *, qualified_only: b
             "region": region.get("region"),
             "region_note": region.get("note"),
             "rejected_at": nl.get("rejected_at"),
-            "match_score": str(score if score is not None else "0"),
+            "match_score": None if nl.get("company_origin") == "provided" or is_review else str(score if score is not None else "0"),
+            **{field: nl[field] for field in ("qualification_status", "qualification_reason", "company_origin")
+               if nl.get(field) is not None},
             "snippet": nl.get("snippet"),
             "type": nl.get("lead_type", "enriched"),
-            "company_name": company_doc.get("company_name") or nl.get("title"),
-            "industry": company_doc.get("industry"),
-            "location": company_doc.get("headquarters"),
-            "employee_size_estimate": company_doc.get("employee_size_estimate"),
+            "company_name": (facts if facts is not None else company_doc).get("company_name") or nl.get("title"),
+            "industry": (facts if facts is not None else company_doc).get("industry"),
+            "location": facts.get("location") if facts is not None else company_doc.get("headquarters"),
+            "employee_size_estimate": (facts if facts is not None else company_doc).get("employee_size_estimate"),
             "funding_stage": company_doc.get("funding_stage"),
-            "founded_year": company_doc.get("founded_year"),
-            "linkedin_url": company_doc.get("linkedin_url"),
+            "founded_year": (facts if facts is not None else company_doc).get("founded_year"),
+            "linkedin_url": (facts if facts is not None else company_doc).get("linkedin_url"),
             "x_url": company_doc.get("x_url"),
             "facebook_url": company_doc.get("facebook_url"),
             "growth": company_doc.get("growth"),

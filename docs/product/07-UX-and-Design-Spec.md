@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | Information architecture, screens, interaction rules, visual system and accessibility |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-10 |
 
 ---
 
@@ -62,6 +62,10 @@ flowchart LR
 
 The sidebar is resizable and collapsible, hides its scrollbar while staying scrollable, and includes the workspace
 switcher. A help drawer gives in-context guidance.
+
+## Lead research feedback
+
+The intake editor displays required company criteria independently of preferences. The estimate panel shows the call ceiling and links to missing provider setup. The result header reports the number qualified and explains an empty, partial, or failed result. Review rows show qualification and accessible evidence labels. The Watch page reports coverage and scan timing. Outreach displays why a follow-up is on hold.
 
 # 3. Key screens
 
@@ -151,7 +155,7 @@ Every data view defines these states:
 | Labels and roles (tabs with `role="tablist"`, `aria-selected`, `aria-controls`) | Built |
 | Status never by colour alone (text plus symbol) | Built |
 | Reduced-motion respected | Built |
-| Colour contrast across seven palettes and both themes | **Pending audit**; accent and status-chip contrast is unchecked |
+| Colour contrast across seven palettes and both themes | Automated 4.5:1 checks cover buttons, logos, selected accent text and shared and semantic status badges |
 | Screen-reader pass | Pending |
 
 # 8. Responsive behavior
@@ -164,7 +168,5 @@ Every data view defines these states:
 
 | Item | Priority |
 |---|---|
-| Contrast audit of accents and status chips for all palettes | P2 |
 | Formal screen-reader review of results table and drawer | P2 |
-| Re-check "Shared with" sections with two real members | P3 |
 | Decide whether a calmer data-dense "sheet" mode is wanted for power users | P3 |

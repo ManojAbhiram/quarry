@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from app.db.models import TABLES
@@ -43,10 +43,17 @@ async def delete_key(provider: str, user: dict = Depends(get_current_user)):
     return Response(status_code=204)
 
 
+class WaterfallIn(BaseModel):
+    decision_maker_id: str | None = Field(None, max_length=128)
+
+
 @router.post("/leads/{lead_id}/waterfall")
-async def waterfall_lead(lead_id: str, user: dict = Depends(get_current_user)):
+async def waterfall_lead(lead_id: str, body: WaterfallIn | None = None,
+                         decision_maker_id: str | None = Query(None, max_length=128),
+                         user: dict = Depends(get_current_user)):
     try:
-        return await service.enrich_lead(_uid(user), lead_id)
+        selected = decision_maker_id if decision_maker_id is not None else (body.decision_maker_id if body else None)
+        return await service.enrich_lead(_uid(user), lead_id, selected, user=user)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
 

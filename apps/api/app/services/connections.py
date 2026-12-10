@@ -57,7 +57,7 @@ async def owner_scope(user_id):
         current_connection.reset(ai_token)
 
 
-async def complete(role, system, prompt, max_tokens, temperature, timeout):
+async def complete(role, system, prompt, max_tokens, temperature, timeout, *, response_schema=None):
     connection = current_connection.get()
     if not connection:
         raise ConnectionRequired('Connect an AI provider and select a model in Account settings before continuing.')
@@ -65,4 +65,5 @@ async def complete(role, system, prompt, max_tokens, temperature, timeout):
     model = model or connection.get('primary_model')
     if not model:
         raise ConnectionRequired('Choose a compatible primary model in Account settings before continuing.')
-    return await ai_providers.generate(connection['provider'], connection['api_key'], model, system, prompt, max_tokens, temperature, timeout)
+    options = {"response_schema": response_schema} if response_schema is not None else {}
+    return await ai_providers.generate(connection['provider'], connection['api_key'], model, system, prompt, max_tokens, temperature, timeout, **options)

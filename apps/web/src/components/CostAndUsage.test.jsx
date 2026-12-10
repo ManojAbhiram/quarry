@@ -75,6 +75,21 @@ describe('LaunchCostPanel', () => {
     await userEvent.click(await screen.findByRole('button', { name: /run a sample first/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Add your Serper API key')
   })
+
+  it('explains missing setup and shows the provider ceilings without running a sample', async () => {
+    api.getUsageEstimate.mockResolvedValue({
+      ...estimate,
+      limits: { serper: 300, llm: 220, seconds: 600 },
+      monthly_remaining: { serper: 170, llm: null },
+      readiness: { search_key_saved: false, ai_model_selected: false },
+    })
+    panel()
+    expect(await screen.findByText(/300 searches and 220 model calls/i)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Add a Serper key' })).toHaveAttribute('href', '/profile#api-connections')
+    expect(screen.getByRole('link', { name: 'Select an AI model' })).toHaveAttribute('href', '/profile#ai-provider')
+    expect(screen.getByRole('button', { name: /run a sample first/i })).toBeDisabled()
+    expect(api.runSample).not.toHaveBeenCalled()
+  })
 })
 
 describe('VerifierSettings', () => {

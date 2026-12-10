@@ -171,6 +171,52 @@ async def test_erase_without_suppression_and_validation(db):
         await erase_person_by_email("o1", "acme.com")  # a domain is not a person
 
 
+async def test_erase_removes_matching_source_excerpts_and_preserves_other_evidence(db):
+    sensitive = {"evidence_text": "Contact JANE@acme.com", "source_url": "https://acme.com/contact"}
+    company = {"evidence_text": "Acme builds pumps", "source_url": "https://acme.com/about"}
+    data = {"provenance": {"contact_name": sensitive, "industry": company}, "email": "sales@acme.com",
+            "email_verified_address": "jane@acme.com", "email_status": "verified"}
+    lead_id = await TABLES["leads"].insert({"user_id": "o1", **data})
+    other = await TABLES["leads"].insert({"user_id": "o2", **data})
+    enrichment = await TABLES["lead_enrichments"].insert({"lead_id": lead_id, **data})
+
+    await erase_person_by_email("o1", "jane@acme.com")
+    for table, row_id in [("leads", lead_id), ("lead_enrichments", enrichment)]:
+        row = await TABLES[table].get(_id=row_id)
+        assert row["provenance"] == {"industry": company}
+        assert row["email"] == "sales@acme.com" and row["email_verified_address"] is None
+    assert (await TABLES["leads"].get(_id=other))["provenance"]["contact_name"] == sensitive
+
+
+async def test_erase_removes_embedded_contacts_outreach_and_webhook_copies(db):
+    email = "jane@acme.com"
+    lead_id, _, _ = await _seed_person("o1", email)
+    await TABLES["leads"].update(lead_id, {"decision_makers": [{"email": email.upper()}, {"email": "bob@acme.com"}]})
+    enrollment = await TABLES["outreach_enrollments"].insert({"user_id": "o1", "email": email.upper()})
+    message = await TABLES["outreach_messages"].insert({"enrollment_id": enrollment, "body": email})
+    other = await TABLES["outreach_enrollments"].insert({"user_id": "o2", "email": email})
+    hook = await TABLES["webhooks"].insert({"user_id": "o1"})
+    delivery = await TABLES["webhook_deliveries"].insert({
+        "webhook_id": hook, "event": "leads.export", "status": "pending",
+        "payload": {"leads": [{"id": lead_id, "email": email}, {"id": "keep", "email": "bob@acme.com"}]},
+    })
+    reply = await TABLES["webhook_deliveries"].insert({
+        "webhook_id": hook, "event": "outreach.reply", "payload": {"email": email}, "status": "delivered",
+    })
+
+    result = await erase_person_by_email("o1", email, add_to_suppression=False)
+
+    assert result["outreach_enrollments_deleted"] == 1
+    assert (await TABLES["leads"].get(_id=lead_id))["decision_makers"] == [{"email": "bob@acme.com"}]
+    assert await TABLES["outreach_enrollments"].get(_id=enrollment) is None
+    assert await TABLES["outreach_messages"].get(_id=message) is None
+    assert await TABLES["outreach_enrollments"].get(_id=other) is not None
+    assert (await TABLES["webhook_deliveries"].get(_id=delivery))["payload"]["leads"] == [
+        {"id": "keep", "email": "bob@acme.com"},
+    ]
+    assert await TABLES["webhook_deliveries"].get(_id=reply) is None
+
+
 async def test_erase_api_and_audit_log_route(api, signup):
     h, uid = await signup()
     await _seed_person(uid)
@@ -324,6 +370,26 @@ async def test_decision_makers_csv_filters_suppressed_and_includes_status(api, s
     assert {r[header.index("Email Status")] for r in people} == {"verified"}
     assert all(r[header.index("Email Checked At")] for r in people)
     assert rows[-1][0].startswith("Source notice")
+
+
+async def test_one_company_csv_filters_by_lead_and_rechecks_company_suppression(api, signup):
+    headers, uid, rid = await _export_fixture(api, signup)
+    other_headers, _ = await signup("another@t.com")
+    lead = await TABLES["leads"].get(request_id=rid, url="https://keep.com")
+    path = f"/api/leads/{rid}/export/decision-makers"
+    params = {"lead_id": lead["_id"]}
+    result = await api.get(path, headers=headers, params=params)
+    assert "Keep Co Boss" in result.text and "Drop Co Boss" not in result.text
+    assert (await api.get(path, headers=headers, params={"lead_id": "another-lead"})).status_code == 404
+    assert (await api.get(path, headers=other_headers, params=params)).status_code == 404
+
+    await TABLES["decision_makers"].insert({
+        "lead_id": lead["_id"], "name": "Unrelated Email Domain", "email": "a@other.com",
+    })
+    await sup.add_suppression(uid, "keep.com")
+    result = await api.get(path, headers=headers, params=params)
+    assert result.status_code == 200 and "Source notice" in result.text
+    assert "Keep Co Boss" not in result.text and "a@other.com" not in result.text
 
 
 async def test_xlsx_export_carries_the_notice_on_its_own_sheet(api, signup):

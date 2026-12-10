@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from app.db.models import TABLES
@@ -120,6 +122,21 @@ async def test_whole_page_redesign_is_not_a_hiring_signal(api, signup, fakes):
     assert await signals.scan_hiring(uid, "acme.test") is None
 
 
+async def test_employer_careers_link_uses_stable_job_ids(db, fakes):
+    uid = "employer-watch"
+    board = "https://acme.test/company/jobs"
+    fakes.pages.html["https://acme.test"] = '<a href="/company/jobs">Careers at Acme</a>'
+    fakes.pages.html[board] = '<a data-job-id="7">Engineer</a>'
+    assert await signals.scan_hiring(uid, "acme.test") is None
+    fakes.pages.html[board] = '<a data-job-id="7">Senior Engineer</a>'
+    assert await signals.scan_hiring(uid, "acme.test") is None
+    fakes.pages.html[board] += '<a data-job-id="9">Designer</a>'
+    event = await signals.scan_hiring(uid, "acme.test")
+    assert event["details"]["added"] == ["designer"]
+    assert event["details"]["external_job_ids"] == ["9"]
+    assert event["source_url"] == board
+
+
 async def test_news_is_classified_and_only_funding_style_items_become_signals(api, signup, fakes):
     _, uid = await signup()
     fakes.feeds.xml = rss("Acme in the news")
@@ -178,6 +195,69 @@ async def test_scan_user_and_surface_on_leads(api, signup, fakes):
     assert len(only) == 1 and only[0]["summary"].startswith("Acme raises")
 
 
+async def test_watch_scan_exposes_freshness_and_preserves_failed_baseline(api, signup, fakes):
+    h, uid = await signup()
+    await lead(uid)
+    fakes.tech.stack = ["React"]
+    fakes.pages.html["https://acme.test/careers"] = careers("Engineer")
+    fakes.feeds.xml = rss("Initial news")
+    assert (await api.post("/api/watch/scan", headers=h)).json()["hiring"] == 0
+    before = (await api.get("/api/watch/signals", headers=h)).json()["scan"]
+    assert before["scanned_domains"] == 1 and before["domain_limit"] >= 1
+    assert before["status"] == "succeeded" and before["last_success_at"]
+
+    fakes.pages.html.clear()
+    fakes.feeds.xml = "invalid feed"
+    fakes.tech.stack = []
+    await api.post("/api/watch/scan", headers=h)
+    after = (await api.get("/api/watch/signals", headers=h)).json()["scan"]
+    assert after["status"] == "failed" and after["scanned_domains"] == 0
+    assert after["last_attempt_at"] > before["last_attempt_at"]
+    assert after["last_success_at"] == before["last_success_at"]
+
+    fakes.pages.html["https://acme.test/careers"] = careers("Engineer", "Designer")
+    fakes.feeds.xml = rss("Initial news", "Acme raises seed round")
+    fakes.tech.stack = ["React"]
+    await api.post("/api/watch/scan", headers=h)
+    await api.post("/api/watch/scan", headers=h)
+    found = (await api.get("/api/watch/signals", headers=h)).json()["signals"]
+    assert sorted((row["kind"], row["source_url"]) for row in found) == [
+        ("funding", "https://n.test/1"), ("hiring", "https://acme.test/careers"),
+    ]
+    assert all(row["observed_at"] for row in found)
+
+
+async def test_slow_research_does_not_hold_other_periodic_work(monkeypatch):
+    from app.p3 import wiring
+
+    called = {name: asyncio.Event() for name in ("send", "deliver", "poll", "signals", "searches")}
+    finish_scan = asyncio.Event()
+
+    async def signals_scan(*_):
+        called["signals"].set()
+        await finish_scan.wait()
+
+    async def tick(name, *_):
+        await called["signals"].wait()
+        called[name].set()
+
+    from functools import partial
+
+    monkeypatch.setattr(wiring, "_signals", signals_scan)
+    for name, fn in (("send", "_send_due"), ("deliver", "_deliver"), ("poll", "_poll"), ("searches", "_searches")):
+        monkeypatch.setattr(wiring, fn, partial(tick, name))
+    task = asyncio.create_task(wiring._loop())
+    try:
+        await asyncio.wait_for(asyncio.gather(*(called[n].wait() for n in ("send", "deliver", "poll"))), timeout=1)
+        assert not called["searches"].is_set()
+        finish_scan.set()
+        await asyncio.wait_for(called["searches"].wait(), timeout=1)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
 async def test_signals_are_private_per_user(api, signup, fakes):
     ha, ua = await signup("a@t.com")
     hb, ub = await signup("b@t.com")
@@ -217,9 +297,33 @@ async def test_failed_alert_is_retried_next_run(api, signup, fakes):
     await lead(uid)
     fakes.email.fail = True
     assert (await api.post(f"/api/watch/searches/{sid}/run", headers=h)).json()["alerted"] == []
-    assert "smtp down" in (await TABLES["saved_searches"].get(_id=sid))["last_error"]
+    assert "smtp down" not in str(await TABLES["saved_searches"].get(_id=sid))
     fakes.email.fail = False
     assert (await api.post(f"/api/watch/searches/{sid}/run", headers=h)).json()["alerted"] == ["email"]
+
+
+async def test_partial_alert_retries_only_failed_channel(api, signup, fakes):
+    h, uid = await signup()
+    search = await api.post("/api/watch/searches", headers=h, json={
+        "name": "all", "slack_webhook_url": "https://hooks.slack.com/services/T/B/example",
+    })
+    sid = search.json()["_id"]
+    await webhooks.create_webhook(uid, "https://alert.test/webhook", ["alert.saved_search"], validate=False)
+    await lead(uid)
+    fakes.slack.status = 503
+    first = (await api.post(f"/api/watch/searches/{sid}/run", headers=h)).json()
+    assert first["alerted"] == ["email"]
+    saved = (await api.get("/api/watch/searches", headers=h)).json()["searches"][0]
+    assert saved["channel_status"]["email"]["status"] == "delivered"
+    assert saved["channel_status"]["slack"]["status"] == "failed"
+    fakes.slack.status = 200
+    second = (await api.post(f"/api/watch/searches/{sid}/run", headers=h)).json()
+    assert second["alerted"] == ["slack"]
+    assert len(fakes.email.sent) == 1 and len(fakes.slack.calls) == 2
+    assert len(await TABLES["webhook_deliveries"].find()) == 1
+    await webhooks.deliver_pending()
+    saved = (await api.get("/api/watch/searches", headers=h)).json()["searches"][0]
+    assert saved["channel_status"]["webhook"]["status"] == "delivered"
 
 
 async def test_saved_search_can_require_signals(api, signup, fakes):

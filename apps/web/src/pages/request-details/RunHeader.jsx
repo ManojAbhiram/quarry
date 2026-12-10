@@ -96,7 +96,35 @@ export default function RunHeader({ request, runState, leads = [], isDirect, onE
 }
 
 /** Explains the run: in progress, stopped early (partial), failed. Renders nothing for a healthy completed run. */
+const RUN_REASONS = {
+  provider_rate_limited: 'A provider reached its rate limit or credit quota. Check your provider balance before trying again.',
+  provider_credentials: 'A provider rejected your credentials. Check your connections in Profile.',
+  provider_unavailable: 'A provider could not complete a required step. Try again later.',
+  unsupported_model_settings: 'The AI provider rejected the selected model or its settings. Check the model in Profile.',
+  invalid_model_output: 'The AI provider returned an unexpected result. Check your selected model before trying again.',
+  budget_exhausted: 'The run reached its provider budget.',
+}
+
 export function RunBanner({ runState, request, leadCount, onEdit }) {
+  const summary = request?.result_summary
+  if (summary) {
+    const { outcome, accepted, requested, needs_review: review, reason_codes: codes = [] } = summary
+    const failed = outcome === 'failed'
+    const direct = request.request_type === 'direct_companies'
+    const heading = failed ? 'This run stopped before any companies qualified'
+      : outcome === 'empty' ? (direct ? 'No supplied companies resolved' : 'No companies matched')
+      : `${accepted} of ${requested} companies ${direct ? 'resolved' : 'qualified'}`
+    const reasons = codes.map((code) => RUN_REASONS[code]).filter(Boolean)
+    return (
+      <div role={failed ? 'alert' : 'status'} className="card mb-5 space-y-1 p-4">
+        <p className="text-sm font-semibold text-ink">{heading}</p>
+        {failed && request.failure_reason ? <p className="text-sm text-muted">{request.failure_reason}</p>
+          : reasons.map((reason) => <p key={reason} className="text-sm text-muted">{reason}</p>)}
+        {review > 0 && <p className="text-sm text-muted">{review} {review === 1 ? 'company needs' : 'companies need'} review.</p>}
+        {(failed || outcome === 'empty') && <Button variant="secondary" size="sm" className="mt-2" onClick={onEdit}>Edit request</Button>}
+      </div>
+    )
+  }
   if (runState === 'running') {
     return (
       <div role="status" className="card mb-5 flex items-start gap-3 p-4 ring-1 ring-primary-500/20">

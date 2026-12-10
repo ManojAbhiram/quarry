@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | What is done, what remains, and the order to do it in |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-10 |
 
 ---
 
@@ -20,6 +20,8 @@ Personal API connections and a six-stop new-account introduction are also implem
 Validation remains incomplete: customer interviews and extraction accuracy measurements are pending. Automated coverage of live-service paths uses mocks. The
 remaining work is therefore mostly verification, legal review and validation, not new features.
 
+The launch hardening includes single-use password resets, session revocation, versioned data encryption, per-account run admission, bounded scraper responses, proxy headers and CI security scans. The local Chromium flow covers onboarding, account connections, request results, CSV export and two-account sharing. The backup and operator status commands are ready for deployment scheduling.
+
 # 2. Delivery status by phase
 
 | Phase | Scope | Status |
@@ -29,7 +31,12 @@ remaining work is therefore mostly verification, legal review and validation, no
 | **3 Features** | Outreach (SMTP and IMAP, sequences, caps, warmup, auto-pause, unsubscribe, DNS preflight); webhooks, API keys; signals and saved-search alerts; waterfall enrichment; batch AI scoring | Done |
 | **4 Growth** | Organizations and roles, sharing, usage reporting, HubSpot, background CRM pushes | Done |
 | **Personal connections and introduction** | Account-owned encrypted Serper/AI credentials, direct adapters, primary/fast models, owner-scoped background work, six-stop introduction | Implemented for all six supported providers |
-| **Hardening** | SSRF guard for outbound fetchers, DNS-rebinding protection, MX checks, mailbox connection tests, asynchronous invites, toasts, sticky dialog footer | Done |
+| **Hardening** | Outbound address guards, response-size limits, active run caps, single-use resets and session revocation, versioned data encryption, mailbox connection checks, asynchronous invites, toasts and sticky dialog actions | Implemented |
+| **Release checks** | Chromium smoke tests, two-account sharing, core contrast checks, dependency audits, secret scanning, backup and readiness tooling | Implemented or configured in CI. Hosted rollout and live-service acceptance remain open |
+
+## Lead quality implementation
+
+The application has first-party evidence and required company filters, durable provider budgets, explicit bounded samples, actionable result summaries, selected-contact verification, current-permission CRM checks, independent watch scheduling, and a local post-erasure restore rehearsal. Live provider comparisons, real mailbox and CRM acceptance, and deployment on a target host remain release work.
 
 # 3. Open work
 
@@ -39,11 +46,10 @@ remaining work is therefore mostly verification, legal review and validation, no
 |---|---|---|---|
 | 1 | Legal review: data-broker status, legitimate-interest assessment, DPA, subprocessor list, terms and privacy notice | The largest unresolved risk; third-party personal data | External |
 | 2 | Live-service verification of personal AI/Serper connections and integrations: full pipeline with a real Serper key; email verification providers; real SMTP and IMAP; HubSpot; cost estimate and sample run | Automated coverage uses mocked transports; public-catalogue reachability does not validate inference or account access | M |
-| 3 | Fix password-reset gaps: one-time reset token; revoke sessions on reset | Document 04, gaps 1 and 2 | S |
-| 4 | Versioned data-encryption key and secret manager | Rotation currently orphans credentials | M |
-| 5 | Proxy security headers, TLS, dependency and secret scanning in CI | Defence in depth | S |
-| 6 | Monitoring: uptime, error rate, queue depth, spend | Operate safely | M |
-| 7 | Backup schedule and a tested restore; scheduled retention purge | Data safety and compliance | S |
+| 4 | Provision the secret manager and verify signing and data key rotation on the host | Rotation support is implemented | M |
+| 5 | Configure public TLS and HSTS and verify the served security headers | Bundled nginx sets application headers | S |
+| 6 | Connect hosted uptime, error, queue and spend monitoring to operator paging | Readiness, queue status and logs are available | M |
+| 7 | Schedule backups and retention purge, then restore a snapshot on the target host | A temporary SQLite restore has automated coverage | S |
 
 ## 3.2 Should do soon
 
@@ -52,11 +58,7 @@ remaining work is therefore mostly verification, legal review and validation, no
 | 8 | Customer discovery: 5 to 10 conversations with list builders; optional concierge pilot | Validate the user profile and initial research niche |
 | 9 | Measure accuracy: labelled set of 100 to 200 leads; track bounce and reply | Backs the "data trust" claim |
 | 10 | Measure run time and provider usage | Replace estimates |
-| 11 | Two-account check of shared requests and lists | Open QA item |
-| 12 | Contrast and screen-reader audit | Accessibility |
-| 13 | Scraper response-size cap | Hardening |
-| 14 | Concurrency limit on active runs per user | Document 04, gap 3 |
-| 15 | Browser end-to-end smoke tests | Regression safety, including personal connections and new-account introduction |
+| 12 | Formal screen-reader review and a full-page accessibility pass | Core contrast and keyboard checks run automatically |
 | 22 | Review protected model metadata and verification billing policies | Enable additional provider setup only with recorded billing evidence or an explicit policy decision |
 
 ## 3.3 Later
@@ -74,7 +76,7 @@ remaining work is therefore mostly verification, legal review and validation, no
 
 ```mermaid title="Sequence to launch" page=portrait
 flowchart LR
-  A[Fix reset gaps<br/>and add security headers] --> B[Live-service<br/>verification]
+  A[Verify hosted TLS<br/>and application headers] --> B[Live-service<br/>verification]
   B --> C[Measure accuracy,<br/>time and cost]
   C --> D[Customer<br/>conversations]
   D --> E[Legal review<br/>and notices]

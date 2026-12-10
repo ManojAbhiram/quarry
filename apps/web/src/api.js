@@ -78,6 +78,7 @@ let refreshPromise = null
 async function doRefresh() {
   if (!hasSession()) throw httpError('Not signed in', 401)
 
+  csrfFallback = null
   const headers = {}
   const csrf = await getCsrfToken()
   if (csrf) headers[CSRF_HEADER] = csrf
@@ -95,7 +96,10 @@ async function doRefresh() {
 /** Refresh the session once, however many requests hit a 401 at the same time. */
 function refreshSession() {
   if (!refreshPromise) {
-    refreshPromise = doRefresh()
+    // Tabs share the refresh cookie, so only one tab can rotate it at a time.
+    const locks = globalThis.navigator?.locks
+    const refresh = locks ? locks.request('quarry-session-refresh', doRefresh) : doRefresh()
+    refreshPromise = refresh
       .catch((err) => {
         // A refresh that failed only because the network is down must not sign the user out.
         if (!err.isNetworkError) window.dispatchEvent(new Event('auth:logout'))
@@ -247,7 +251,11 @@ export const api = {
 
   exportCompanies: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/companies?format=${format}`, `quarry_companies_${requestId}.${format}`),
   exportCompetitors: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/competitors?format=${format}`, `quarry_competitors_${requestId}.${format}`),
-  exportDecisionMakers: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/decision-makers?format=${format}`, `quarry_all_decision_makers_${requestId}.${format}`),
+  exportDecisionMakers: (requestId, format = 'csv', leadId) => {
+    const params = new URLSearchParams({ format })
+    if (leadId) params.set('lead_id', leadId)
+    return requestDownload(`/leads/${encodeURIComponent(requestId)}/export/decision-makers?${params}`, `quarry_${leadId || 'all'}_decision_makers_${requestId}.${format}`)
+  },
 
   // Email Verification
   verifyEmail: (email) => request('POST', '/leads/verify-email', { email }),

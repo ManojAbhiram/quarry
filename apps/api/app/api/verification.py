@@ -11,9 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.security_crypto import decrypt_secret, encrypt_secret, mask_secret
-from app.db.decision_makers import get_decision_maker_for_user, update_decision_maker
+from app.db.decision_makers import get_decision_maker_for_user, save_email_evidence
 from app.db.users import get_user_by_id, update_user
 from app.services.auth import get_current_user
+from app.suppression import is_suppressed
 from app.verification import VerifierConfig, verify
 from app.verification.providers import PROVIDERS
 
@@ -71,11 +72,16 @@ async def delete_key(current_user: dict = Depends(get_current_user)):
 
 @router.post("/decision-makers/{dm_id}/verify")
 async def verify_decision_maker(dm_id: str, current_user: dict = Depends(get_current_user)):
-    dm = await get_decision_maker_for_user(dm_id, str(current_user["_id"]))
+    owner_id = str(current_user['_id'])
+    dm = await get_decision_maker_for_user(dm_id, owner_id)
     if not dm:
         raise HTTPException(status_code=404, detail="Contact not found")
     if not dm.get("email"):
         raise HTTPException(status_code=400, detail="This contact has no email address to verify")
+    if await is_suppressed(owner_id, dm['email']):
+        raise HTTPException(status_code=409, detail='This address is suppressed')
     result = await verify(dm["email"], VerifierConfig.from_user(current_user))
-    await update_decision_maker(dm_id, result.lead_fields())
+    outcome = await save_email_evidence(owner_id, dm, dm['email'], result.lead_fields())
+    if outcome != 'saved':
+        raise HTTPException(status_code=409, detail='The contact or its sending eligibility changed during verification')
     return result.to_dict()

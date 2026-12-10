@@ -5,8 +5,8 @@
 | | |
 |---|---|
 | **Document** | High-level system design (architecture, data flow, runtime, decisions) |
-| **Document revision** | 1.1 |
-| **Last reviewed** | 2026-11-18 |
+| **Document revision** | 1.2 |
+| **Last reviewed** | 2026-12-10 |
 | **Applies to** | Current code: API in `apps/api`, web app in `apps/web` |
 | **Companion docs** | PRD (01), Data Model and API Reference (03), Security and Compliance (04), Operations (05) |
 
@@ -151,6 +151,12 @@ Steps inside `pipeline.run`:
    `Failed` with a reason.
 
 The lead and competitor pipelines run in parallel with the main run.
+
+## 4.1.1 Discovery evidence and provider budgets
+
+Serper finds candidates using the configured search country and language when supplied. The research worker checks bounded first-party evidence and applies required criteria before contact and optional signal enrichment. Qualified and review candidates are counted separately. The result summary carries counts and stable reason codes, while older requests retain their stored status and counts.
+
+Search and model calls reserve attempts durably before dispatch. The usage scope tracks attempts, successes, cached search responses, and reported tokens when available. Configurable monthly limits share the same reservations across an account. An interrupted run consumes its previous reservations when it resumes.
 
 ## 4.2 Durable job queue
 
@@ -322,18 +328,19 @@ flowchart LR
 
 | Layer | Control |
 |---|---|
-| Identity | Short-lived JWT access token and rotating refresh token in HttpOnly cookies; refresh tokens stored hashed and revocable; passwords hashed with bcrypt; Google sign-in through a server redirect (no tokens in URLs) |
+| Identity | Short-lived JWT access token and rotating refresh token in HttpOnly cookies. A successful reset invalidates reset links and existing credentials. Passwords use bcrypt. Google sign-in uses a server redirect |
 | CSRF | Double-submit token: unsafe methods with cookie auth must send `X-CSRF-Token` equal to the CSRF cookie (constant-time compare). Bearer-token clients are exempt |
 | Authorization | Roles `owner > admin > member > viewer`; per-endpoint minimum role; every resource lookup is scoped to the owner or workspace |
 | Rate limiting | In-memory sliding window on auth routes; uniform login errors |
 | SSRF | All outbound fetches of influenced URLs pass `core/url_guard.py`: public addresses only, DNS resolved once and the connection pinned to the checked IP, redirects re-checked at each hop, TLS verified against the real hostname |
-| Secrets | Personal AI and Serper keys, mailbox credentials and enrichment provider keys encrypted with Fernet (AES-128-CBC plus HMAC) using a key derived from `SECRET_KEY`; secrets never placed in job payloads; public API keys stored only as SHA-256 hashes (shown once, prefix `qk_`) |
+| Secrets | Personal AI and Serper keys, mailbox credentials and enrichment provider keys use Fernet with a configurable versioned keyring. Local installs can use the original key derived from `SECRET_KEY`. Job payloads omit secrets. Public API keys are hashed with SHA-256 |
 | Webhooks out | HMAC-SHA256 over `timestamp.body`, with a 5-minute tolerance on verify; exponential-backoff retries at 1, 5, 30, 120, 720 minutes, then give up |
 | Data protection | Cascade deletion, suppression ledger, retention purge, audit log, region flags |
 | CORS | Explicit origin list with credentials |
 
-Known residual risks: Playwright's browser does its own DNS (checked, not pinned; Playwright is off by default); the
-HTTP client ignores environment proxy settings; the scraper has no response-size cap. Details in document 04.
+Scraper HTTP responses stream up to 2 MiB each by default. The HTTP client ignores environment proxy settings. The
+optional Playwright fallback checks DNS and rendered HTML size. Browser subresource sizes and browser-level DNS
+pinning remain open. See document 04.
 
 # 7. Reliability and failure handling
 
@@ -346,7 +353,7 @@ HTTP client ignores environment proxy settings; the scraper has no response-size
 | Hard-bounce rate above 2% (min 20 sent) | Mailbox auto-paused with a reason; resumed manually |
 | Webhook endpoint down | Backoff retries over about 14 hours, delivery log visible |
 | Queue write failure on launch | Falls back to in-process background task (does not survive restart) |
-| Deleting a request or account | Research leads, decision makers, and enrichments are deleted; account deletion also removes lists and sessions. Shared company facts are kept; automation resources and external copies need separate cleanup |
+| Deleting a request or account | Request deletion removes its research and sharing references. Account deletion also removes owned lists, sessions, jobs, and automation in one transaction. Workspaces with other members keep their shared resources and must have a remaining owner. External copies follow the operations runbook |
 
 # 8. Observability
 
@@ -355,15 +362,15 @@ HTTP client ignores environment proxy settings; the scraper has no response-size
 * User-visible failure reasons on requests; per-job status, attempts, error and result via `/api/jobs`.
 * `usage_events` rows record calls and estimated cost per run; `/api/usage/summary` exposes them.
 * `audit_log` records compliance-relevant actions.
-* `GET /api/health` for container health checks.
-* **Gap:** no metrics backend, tracing or alerting. Recommended before hosting: request latency and error rate,
-  queue depth and oldest queued job age, job failure rate, and LLM spend.
+* `GET /api/health` for liveness and `GET /api/ready` for database readiness.
+* `python -m app.ops status` reports queue counts, due-job age, recent failures and estimated provider usage. nginx logs request duration and HTTP status. Configure hosted collection and alerting before launch.
 
 # 9. Performance and capacity
 
 | Dimension | Current | Note |
 |---|---|---|
 | Concurrent jobs | `JOB_WORKER_CONCURRENCY`, default 4 | Bounded; one writer serializes saves |
+| Active pipeline runs per user | `MAX_ACTIVE_RUNS_PER_USER`, default 3 | Shared across discovery and direct-company launches |
 | Poll interval | `JOB_POLL_INTERVAL_SECONDS`, default 1.0 | |
 | External timeouts | Serper 30 s, page scrape 15 s, LLM 30 s | |
 | Cost estimate | Serper about $0.001 per call, LLM about $0.002 per call (env-tunable, order of magnitude only) | |
@@ -395,11 +402,11 @@ then the single-process job worker.
 | AI | Direct HTTP adapters for OpenAI, Anthropic, Gemini, Groq, OpenRouter, and DeepSeek. Model setup uses the OpenRouter catalogue or manual model IDs for the other providers. Optional Anthropic batch scoring uses the owner's selected model and connection |
 | Scraping | httpx, BeautifulSoup, optional Playwright |
 | Search | Serper |
-| Crypto | `cryptography` Fernet, JWT, SHA-256 |
-| Frontend | React 18, React Router 6, Vite 5, Tailwind 3, GSAP, motion, Radix Tabs, lucide and Tabler icons |
-| Test and lint | pytest, ruff, vitest, Testing Library, eslint |
+| Crypto | `cryptography` Fernet, PyJWT, SHA-256 |
+| Frontend | React 18, React Router 7, Vite 6, Tailwind 3, GSAP, motion, Radix Tabs, lucide and Tabler icons |
+| Test and lint | pytest, ruff, Vitest, Playwright, Testing Library, ESLint |
 | Packaging | Docker, docker compose, nginx |
-| CI | GitHub Actions: ruff, pytest, eslint, vitest, build |
+| CI | GitHub Actions runs lint, unit tests, build, browser smoke tests, dependency audits and secret scanning |
 | CRM | HubSpot |
 
 # 12. Scaling path
@@ -410,8 +417,7 @@ then the single-process job worker.
    or keep it with Postgres-safe DDL.
 3. **Multiple workers.** Run API and worker as separate processes. Move the periodic scheduler to a single elected
    leader or a cron-style trigger. Move the rate limiter to a shared store.
-4. **Edge.** CDN for the static build, a managed secret store for `SECRET_KEY`, and key rotation with a versioned
-   encryption key instead of one derived from `SECRET_KEY`.
+4. **Edge.** Terminate TLS and set HSTS at the public proxy. Store the signing secret and versioned encryption keys there in the deployment's secret manager. Add a CDN for the static build as needed.
 5. **Observability.** Metrics, tracing and alerts.
 
 # 13. Risks and limits
@@ -422,6 +428,6 @@ then the single-process job worker.
 | In-process queue and scheduler | No horizontal scaling | Step 3 |
 | Pipeline resume re-runs from the start | Repeats API spend after a crash | Checkpoint per stage |
 | Rate limiter is per-process memory | Resets on restart; not shared | Shared store |
-| Encryption key derived from `SECRET_KEY` | Rotating the secret orphans stored credentials | Versioned data keys |
-| No metrics or tracing | Slow incident diagnosis | Add before hosting |
+| Legacy ciphertext | Legacy credentials need the original key during signing-secret rotation | Preserve `DATA_ENCRYPTION_LEGACY_KEY` while old values exist |
+| Hosted telemetry | Alert routing and a metrics backend require deployment configuration | Configure before hosting |
 | Playwright DNS not pinned | Residual SSRF path | Keep Playwright off, or run it in a network-isolated sandbox |

@@ -1,9 +1,17 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { contrastRatio } from './contrast'
 import { PALETTES, paletteVars } from '../config/palettes'
 
 const AA = 4.5
 const DARK_SURFACE = '#142036'
+const themeCss = readFileSync('src/index.css', 'utf8')
+const channels = (value) => value.split(' ').map(Number)
+
+function colorTokens(selector) {
+  const block = themeCss.split(`${selector} {`)[1].split('}')[0]
+  return Object.fromEntries(Array.from(block.matchAll(/(--c-[a-z-]+): ([\d ]+);/g), ([, key, value]) => [key, value]))
+}
 
 describe('contrastRatio', () => {
   it('is 21 for black on white and 1 for identical colours', () => {
@@ -45,6 +53,24 @@ describe('every shipped palette is readable (WCAG AA, 4.5:1)', () => {
       const vars = paletteVars(id)
       expect(contrastRatio('#ffffff', vars['--p-btn-hover'])).toBeGreaterThanOrEqual(contrastRatio('#ffffff', vars['--p-btn']))
     }
+  })
+
+  it.each(PALETTES.map((p) => [p.id]))('%s: status and shared badges meet AA in both themes', (id) => {
+    const vars = paletteVars(id)
+    expect(contrastRatio(vars['--p-800'], vars['--p-50'])).toBeGreaterThanOrEqual(AA)
+    const dark = colorTokens('.dark')
+    for (const surface of [dark['--c-app'], dark['--c-surface'], dark['--c-head']]) {
+      const background = channels(vars['--p-950']).map((value, index) => value * 0.6 + channels(surface)[index] * 0.4)
+      expect(contrastRatio(vars['--p-300'], background.join(' '))).toBeGreaterThanOrEqual(AA)
+    }
+  })
+
+  it.each([':root', '.dark'])('%s: semantic status text and muted text meet AA', (selector) => {
+    const vars = colorTokens(selector)
+    for (const tone of ['ok', 'warn', 'bad']) {
+      expect(contrastRatio(vars[`--c-${tone}`], vars[`--c-${tone}-soft`])).toBeGreaterThanOrEqual(AA)
+    }
+    expect(contrastRatio(vars['--c-muted'], vars['--c-head'])).toBeGreaterThanOrEqual(AA)
   })
 
   it('ships all seven palettes', () => {

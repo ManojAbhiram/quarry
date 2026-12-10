@@ -1,6 +1,7 @@
 """Email status (verified / likely / risky / invalid): local checks, SMTP probe, paid providers. No network."""
 import httpx
 import pytest
+from types import SimpleNamespace
 
 from app.db.models import TABLES
 from app.verification import VerifierConfig, local, smtp, verify, verify_many
@@ -29,6 +30,39 @@ async def test_bad_syntax_is_invalid(mx):
 async def test_no_mx_is_invalid(mx):
     r = await verify("jane@nodomain.example")
     assert r.status == "invalid" and "No MX" in r.reason
+
+
+@pytest.mark.parametrize(('answer', 'expected'), [('timeout', 'risky'), ('null', 'invalid'), ('implicit', 'likely')])
+async def test_email_dns_route_distinguishes_timeout_null_mx_and_implicit_address(monkeypatch, answer, expected):
+    import dns.exception
+    import dns.resolver
+
+    def resolve(domain, kind, **kwargs):
+        if answer == 'timeout':
+            raise dns.exception.Timeout
+        if answer == 'null':
+            return [SimpleNamespace(exchange='.', preference=0)]
+        if kind == 'AAAA':
+            return ['2001:db8::10']
+        raise dns.resolver.NoAnswer
+
+    monkeypatch.setattr(dns.resolver, 'resolve', resolve)
+    assert (await verify('jane@acme.test')).status == expected
+
+
+async def test_replacing_email_invalidates_address_bound_metadata(api, signup):
+    from app.db.decision_makers import update_decision_maker
+    from app.verification.types import VerificationResult
+
+    _, uid = await signup()
+    lead = await TABLES['leads'].insert({'request_id': 'r', 'user_id': uid})
+    old = 'jane@acme.test'
+    selected = await TABLES['decision_makers'].insert({'lead_id': lead, 'name': 'Jane Doe', 'email': old,
+        'email_source': 'hunter', **VerificationResult(old, 'verified', 'test', 'provider:test').lead_fields()})
+    await update_decision_maker(selected, {'email': 'new@acme.test'})
+    updated = await TABLES['decision_makers'].get(_id=selected)
+    assert not updated.get('email_status') and not updated.get('email_verified_address')
+    assert not updated.get('email_source')
 
 
 async def test_mx_without_probe_is_likely_with_timestamp(mx):
@@ -81,9 +115,9 @@ async def test_smtp_reject_is_invalid(mx, monkeypatch):
     assert (await verify("jane@acme.com", VerifierConfig(smtp_probe=True))).status == "invalid"
 
 
-async def test_smtp_inconclusive_stays_likely(mx, monkeypatch):
+async def test_smtp_inconclusive_stays_unconfirmed(mx, monkeypatch):
     _smtp(monkeypatch, smtp.SmtpOutcome(None, None, "SMTP probe inconclusive: timeout"))
-    assert (await verify("jane@acme.com", VerifierConfig(smtp_probe=True))).status == "likely"
+    assert (await verify("jane@acme.com", VerifierConfig(smtp_probe=True))).status == "risky"
 
 
 async def test_smtp_not_called_unless_enabled(mx, monkeypatch):

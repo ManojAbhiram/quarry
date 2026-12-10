@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { LeadProvider } from './context/LeadContext'
@@ -8,27 +9,28 @@ import Signup from './pages/Signup'
 import ForgotPassword from './pages/ForgotPassword'
 import ResetPassword from './pages/ResetPassword'
 import GoogleCallback from './pages/GoogleCallback'
-import Dashboard from './pages/Dashboard'
 import LeadRequests from './pages/LeadRequests'
-import CreateLeadRequest from './pages/CreateLeadRequest'
-import NewRequest from './pages/NewRequest'
-import DirectCompanies from './pages/DirectCompanies'
-import RequestDetails from './pages/RequestDetails'
-import Profile from './pages/Profile'
 import Layout from './components/Layout'
-import LeadLists from './pages/LeadLists'
 import UiLab from './pages/UiLab'
-import Compliance from './pages/Compliance'
 import Privacy from './pages/Privacy'
 import OptOut from './pages/OptOut'
-import Outreach from './pages/Outreach'
-import Integrations from './pages/Integrations'
-import CrmIntegrations from './pages/CrmIntegrations'
-import Watch from './pages/Watch'
-import TeamSettings from './pages/TeamSettings'
 import HubspotCallback from './pages/HubspotCallback'
 import AcceptInvite from './pages/AcceptInvite'
 import { BootScreen, ErrorBoundary, NotFound, ToastProvider } from './components/kit'
+
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const CreateLeadRequest = lazy(() => import('./pages/CreateLeadRequest'))
+const NewRequest = lazy(() => import('./pages/NewRequest'))
+const DirectCompanies = lazy(() => import('./pages/DirectCompanies'))
+const RequestDetails = lazy(() => import('./pages/RequestDetails'))
+const Profile = lazy(() => import('./pages/Profile'))
+const LeadLists = lazy(() => import('./pages/LeadLists'))
+const Compliance = lazy(() => import('./pages/Compliance'))
+const Outreach = lazy(() => import('./pages/Outreach'))
+const Integrations = lazy(() => import('./pages/Integrations'))
+const CrmIntegrations = lazy(() => import('./pages/CrmIntegrations'))
+const Watch = lazy(() => import('./pages/Watch'))
+const TeamSettings = lazy(() => import('./pages/TeamSettings'))
 
 function ProtectedRoute({ children }) {
   const { user } = useAuth()

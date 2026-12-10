@@ -13,7 +13,7 @@ from typing import Optional
 import httpx
 
 from app.core.logger import logger
-from app.core.url_guard import httpx_request_guard
+from app.core.url_guard import GuardedAsyncClient
 from app.db.growth_models import OrgMember, WebhookSubscription
 from app.db.models import TABLES
 from app.teams.store import personal_scope
@@ -62,7 +62,7 @@ async def deliver(hook: dict, payload: dict, client: Optional[httpx.AsyncClient]
     headers = {"Content-Type": "application/json", "X-Quarry-Event": payload.get("event", ""),
                "X-Quarry-Signature": sign(hook["secret"], body)}
     own = client is None
-    client = client or httpx.AsyncClient(timeout=10, event_hooks={"request": [httpx_request_guard]})
+    client = client or GuardedAsyncClient(timeout=10, follow_redirects=False)
     try:
         for attempt in range(DELIVERY_ATTEMPTS):
             try:
@@ -72,7 +72,7 @@ async def deliver(hook: dict, payload: dict, client: Optional[httpx.AsyncClient]
                 if res.status_code == 410:  # Zapier signals "unsubscribed"
                     return False
             except Exception as exc:  # network, SSRF guard, timeout: all count as a failed attempt
-                logger.info("Hook delivery attempt %d to %s failed: %s", attempt + 1, hook["target_url"], exc.__class__.__name__)
+                logger.info("Hook %s delivery attempt %d failed (%s)", hook.get("_id"), attempt + 1, type(exc).__name__)
             await asyncio.sleep(0.2 * (attempt + 1))
         return False
     finally:
@@ -82,6 +82,14 @@ async def deliver(hook: dict, payload: dict, client: Optional[httpx.AsyncClient]
 
 async def emit_event(user_id: str, event: str, data: dict) -> int:
     """Deliver `event` to every active subscription visible to this user. Returns the number delivered."""
+    if event == "lead.created" and data.get("lead"):
+        from app.compliance.exports import lead_is_suppressed, matcher_for
+
+        snapshot = data["lead"]
+        current = await TABLES["leads"].get(_id=snapshot.get("id"), user_id=user_id)
+        if not current or lead_is_suppressed(await matcher_for(user_id), current):
+            return 0
+        data = {**data, "lead": {**snapshot, "email": current.get("email")}}
     payload = {"event": event, **data, "emitted_at": datetime.utcnow().isoformat()}
     delivered = 0
     for scope in await _scopes_for_user(user_id):
@@ -107,7 +115,7 @@ def schedule_event(user_id: str, event: str, data: dict) -> None:
         try:
             await emit_event(str(user_id), event, data)
         except Exception as exc:
-            logger.warning("emit %s failed: %s", event, exc)
+            logger.warning("emit %s failed (%s)", event, type(exc).__name__)
 
     try:
         task = asyncio.get_running_loop().create_task(run())

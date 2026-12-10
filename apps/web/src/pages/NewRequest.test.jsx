@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { ToastProvider } from '../components/kit'
@@ -41,9 +41,8 @@ function Where() {
   return <p data-testid="where">{useLocation().pathname}</p>
 }
 
-function setup(requests = [{ id: 'r1', title: 'Acme Lead Request', status: 'Draft' }]) {
-  leads.requests = requests
-  return render(
+function editor() {
+  return (
     <MemoryRouter initialEntries={['/request/r1/intake']}>
       <ToastProvider>
         <Routes>
@@ -51,8 +50,13 @@ function setup(requests = [{ id: 'r1', title: 'Acme Lead Request', status: 'Draf
           <Route path="*" element={<Where />} />
         </Routes>
       </ToastProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   )
+}
+
+function setup(requests = [{ id: 'r1', title: 'Acme Lead Request', status: 'Draft' }]) {
+  leads.requests = requests
+  return render(editor())
 }
 
 const generateButton = () => screen.getByRole('button', { name: /generate icp/i })
@@ -71,6 +75,15 @@ describe('NewRequest step 1', () => {
     expect(screen.getByLabelText(/product name/i)).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByText(/enter a product name or a description/i)).toBeInTheDocument()
     expect(api.generateStructuredIcp).not.toHaveBeenCalled()
+  })
+
+  it('keeps a local intake edit when a saved draft arrives late', () => {
+    const view = setup([])
+    fireEvent.change(screen.getByLabelText(/product description/i), { target: { value: 'New field notes' } })
+    leads.requests = [DRAFT]
+    view.rerender(editor())
+    expect(screen.getByLabelText(/product description/i)).toHaveValue('New field notes')
+    expect(screen.getByText('Step 1 of 2')).toBeInTheDocument()
   })
 
   it.each(['0', '201', '1.5'])('rejects %s leads before asking the provider to generate an ICP', async (count) => {
@@ -99,18 +112,20 @@ describe('NewRequest step 1', () => {
     expect(api.updateLeadRequest).toHaveBeenCalledWith('r1', expect.objectContaining({ status: 'Draft' }))
   })
 
-  it('keeps a typed description through generation and launch', async () => {
+  it('keeps the product description through generation and launch', async () => {
     const description = 'Dispatch software for commercial solar installers with regional field crews.'
     api.analyzeSource.mockResolvedValue({ product_category: 'Field service software' })
     api.generateStructuredIcp.mockResolvedValue(ICP)
     api.createRequest.mockResolvedValue({})
     setup()
-    await userEvent.type(screen.getByLabelText(/product description/i), description)
-    await userEvent.click(generateButton())
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText(/product description/i))
+    await user.paste(description)
+    await user.click(generateButton())
     await screen.findByRole('heading', { name: /icp definition/i })
     const intake = api.generateStructuredIcp.mock.calls[0][0]
     expect(intake.product_description).toBe(description)
-    await userEvent.click(screen.getByRole('button', { name: /find matching companies/i }))
+    await user.click(screen.getByRole('button', { name: /find matching companies/i }))
     expect(api.createRequest).toHaveBeenCalledWith(expect.objectContaining({ product_intake: intake }), 'r1')
   })
 
@@ -125,6 +140,7 @@ describe('NewRequest step 1', () => {
     await userEvent.click(generateButton())
     await screen.findByRole('heading', { name: /icp definition/i })
     expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
+    expect(api.analyzeSource).toHaveBeenCalledTimes(1)
     expect(api.analyzeSource.mock.calls[0][0].get('urls')).toBe('https://example.com')
     expect(api.generateStructuredIcp).toHaveBeenCalledWith(expect.objectContaining({
       product_description: 'Dispatch for solar installers',
