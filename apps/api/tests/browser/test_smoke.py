@@ -238,9 +238,10 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
 
             await post(owner, "/api/compliance/suppressions", {"value": "hidden@evidence.example"})
             await owner.get_by_role("tab", name="Decision makers").press("Enter")
-            await expect(owner.get_by_text("Reviewed ICP Contact", exact=True)).to_be_visible()
+            contacts_panel = owner.get_by_role("tabpanel", name="Decision makers")
+            await expect(contacts_panel.get_by_text("Reviewed ICP Contact", exact=True)).to_be_visible()
             async with owner.expect_download() as icp_export:
-                await owner.get_by_role("button", name="This company (CSV)").press("Enter")
+                await contacts_panel.get_by_role("button", name="This company (CSV)").press("Enter")
             icp_csv = (await (await icp_export.value).path()).read_text(encoding="utf-8-sig")
             assert "visible@evidence.example" in icp_csv and "hidden@evidence.example" not in icp_csv
 

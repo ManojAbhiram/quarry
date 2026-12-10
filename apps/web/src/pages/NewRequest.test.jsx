@@ -112,18 +112,20 @@ describe('NewRequest step 1', () => {
     expect(api.updateLeadRequest).toHaveBeenCalledWith('r1', expect.objectContaining({ status: 'Draft' }))
   })
 
-  it('keeps a typed description through generation and launch', async () => {
+  it('keeps the product description through generation and launch', async () => {
     const description = 'Dispatch software for commercial solar installers with regional field crews.'
     api.analyzeSource.mockResolvedValue({ product_category: 'Field service software' })
     api.generateStructuredIcp.mockResolvedValue(ICP)
     api.createRequest.mockResolvedValue({})
     setup()
-    await userEvent.type(screen.getByLabelText(/product description/i), description)
-    await userEvent.click(generateButton())
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText(/product description/i))
+    await user.paste(description)
+    await user.click(generateButton())
     await screen.findByRole('heading', { name: /icp definition/i })
     const intake = api.generateStructuredIcp.mock.calls[0][0]
     expect(intake.product_description).toBe(description)
-    await userEvent.click(screen.getByRole('button', { name: /find matching companies/i }))
+    await user.click(screen.getByRole('button', { name: /find matching companies/i }))
     expect(api.createRequest).toHaveBeenCalledWith(expect.objectContaining({ product_intake: intake }), 'r1')
   })
 
@@ -138,6 +140,7 @@ describe('NewRequest step 1', () => {
     await userEvent.click(generateButton())
     await screen.findByRole('heading', { name: /icp definition/i })
     expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
+    expect(api.analyzeSource).toHaveBeenCalledTimes(1)
     expect(api.analyzeSource.mock.calls[0][0].get('urls')).toBe('https://example.com')
     expect(api.generateStructuredIcp).toHaveBeenCalledWith(expect.objectContaining({
       product_description: 'Dispatch for solar installers',
