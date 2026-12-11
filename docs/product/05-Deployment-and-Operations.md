@@ -82,27 +82,11 @@ Configure `FORWARDED_ALLOW_IPS` with the actual trusted proxy addresses on the A
 
 ## 4.1 Releases on the Oracle Cloud VM
 
-Run `make deploy` from the repository root **on the VM** with Git, GNU Make, Docker Compose and curl installed. The target requires a clean `main` checkout and fetches `origin/main` to confirm that the commit is published. `make deploy-check` runs this verification independently. The deployment uses the `quarry` Compose project, builds one service at a time, waits for both services to become healthy, and checks `/api/ready` through the local web proxy.
-
-For the first release after the archive-based installation, prepare a checkout beside `/opt/quarry`. Carry over the host's production environment and proxy files so the new checkout uses the existing signing keys and HTTPS setup.
-
-```bash
-sudo apt-get install -y make
-sudo git clone --branch main --single-branch https://github.com/ManojAbhiram/quarry.git /opt/quarry-main
-sudo install -m 600 /opt/quarry/.env.production /opt/quarry-main/.env.production
-sudo install -m 644 /opt/quarry/compose.override.yaml /opt/quarry-main/compose.override.yaml
-sudo install -m 644 /opt/quarry/nginx.oci.conf /opt/quarry-main/nginx.oci.conf
-```
-
-For each release, back up the existing SQLite database using [the backup procedure](#7-backup-and-restore). Run its Compose commands with `docker compose --project-name quarry` so they address the live stack. Then update the checkout and deploy.
-
-```bash
-cd /opt/quarry-main
-sudo git pull --ff-only origin main
-sudo make deploy
-```
-
-The `quarry` project name reuses the existing `quarry_quarry-data` Docker volume. Check the public `/api/ready` URL after each release to confirm the HTTPS proxy can reach the app.
+Use the [Production runbook](../production.md) to connect to the VM, publish
+code, and roll out the API, web app, or environment changes. The runbook also
+covers the first release from Git, DNS and TLS, SMTP, Google sign-in, and
+database access. For production backups, run the commands below with
+`docker compose --project-name quarry` to address the live stack.
 
 # 5. Local development
 

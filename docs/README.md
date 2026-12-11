@@ -8,6 +8,7 @@ Last reviewed 9 December 2026. Hosted deployment and live-provider acceptance ar
 
 - [Customer Guide](product/09-Product-Guide.md): account setup, research, lead review, lists, outreach, and integrations.
 - [Personal API Connections](user-api-connections.md): search credentials, AI provider setup, model selection, and the account introduction.
+- [Production runbook](production.md) covers release commands, VM access, DNS, credentials, and database checks.
 - [Deployment and Operations](product/05-Deployment-and-Operations.md): configuration, deployment, backups, and troubleshooting.
 - [Repository setup](../README.md): local development commands and project layout.
 

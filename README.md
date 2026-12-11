@@ -29,7 +29,7 @@ npm run dev
 
 In development the web app also serves a component showcase at `http://localhost:3000/ui-lab`.
 
-For container setup, hosted configuration, and backups, see [Deployment and Operations](docs/product/05-Deployment-and-Operations.md).
+For production releases, SSH, environment changes, DNS, SMTP, Google sign-in, and database access, see the [Production runbook](docs/production.md). For local containers and backups, see [Deployment and Operations](docs/product/05-Deployment-and-Operations.md).
 
 ## Tests and checks
 

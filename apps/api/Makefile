@@ -14,7 +14,7 @@ env:
 		echo ".env already exists — skipping (delete it first to reset)"; \
 	else \
 		cp .env.example .env && \
-		echo ".env created — fill in GROQ_API_KEY, SERPER_API_KEY, SECRET_KEY"; \
+		echo ".env created — fill in SECRET_KEY and any SMTP or OAuth settings you use"; \
 	fi
 
 venv:

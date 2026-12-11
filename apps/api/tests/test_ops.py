@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from datetime import datetime, timedelta
 
@@ -12,6 +14,32 @@ from app.db.erasure import erase_user_data
 from app.db.models import TABLES
 from app.ops import backup_database, database_status
 from app.suppression import is_suppressed
+
+
+def test_operator_sql_checks_and_queries_existing_database_read_only(tmp_path):
+    source = tmp_path / "quarry #1.db"
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("CREATE TABLE schema_migrations (version INTEGER)")
+        db.execute("INSERT INTO schema_migrations VALUES (42)")
+        db.commit()
+
+    def run(*args, path=source):
+        return subprocess.run(
+            [sys.executable, "-m", "app.ops", "--database", str(path), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    result = run("check")
+    assert result.returncode == 0 and result.stdout.strip() == "ok"
+    result = run("sql", "SELECT version FROM schema_migrations")
+    assert result.returncode == 0 and result.stdout.strip() == "(42,)"
+    assert run("sql", "DELETE FROM schema_migrations").returncode != 0
+    result = run("sql", "SELECT version FROM schema_migrations")
+    assert result.stdout.strip() == "(42,)"
+    missing = tmp_path / "missing.db"
+    assert run("check", path=missing).returncode != 0
+    assert not missing.exists()
 
 
 async def test_backup_restores_committed_wal_data_and_preserves_existing_files(db, tmp_path):

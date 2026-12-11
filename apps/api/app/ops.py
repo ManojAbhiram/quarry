@@ -1,5 +1,6 @@
 """Local SQLite backup and operator health checks for a Quarry installation."""
 import argparse
+import code
 import json
 import os
 import sqlite3
@@ -57,16 +58,50 @@ def database_status(source: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--database", type=Path, default=Path("/data/quarry.db"))
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument("--database", type=Path, default=Path("/data/quarry.db"))
+    database.add_argument("--configured", action="store_true", help="use the API's configured SQLite database")
     subcommands = parser.add_subparsers(dest="command", required=True)
     backup = subcommands.add_parser("backup", help="write a verified snapshot to a new file")
     backup.add_argument("destination", type=Path)
     status = subcommands.add_parser("status", help="print queue and provider usage as JSON")
     status.add_argument("--max-queue-age", type=int, help="exit nonzero when a due job exceeds this age in seconds")
+    subcommands.add_parser("check", help="check the SQLite file and migration table")
+    sql = subcommands.add_parser("sql", help="open a read-only database console or execute one SQL statement")
+    sql.add_argument("statement", nargs="?")
     args = parser.parse_args()
+    if args.configured:
+        from sqlalchemy.engine import make_url
+
+        from app.core.config import settings
+
+        url = make_url(settings.DATABASE_URL)
+        if url.get_backend_name() != "sqlite" or url.database in (None, "", ":memory:") or url.query:
+            parser.error("--configured requires a SQLite filesystem path; use --database to select a file explicitly")
+        args.database = Path(url.database)
     if args.command == "backup":
         backup_database(args.database, args.destination)
         print(args.destination)
+        return 0
+    if args.command in {"check", "sql"}:
+        try:
+            with closing(_read_only(args.database)) as db:
+                if args.command == "check":
+                    result = db.execute("PRAGMA quick_check").fetchall()
+                    if result != [("ok",)]:
+                        raise sqlite3.DatabaseError(f"SQLite quick_check failed: {result}")
+                    db.execute("SELECT version FROM schema_migrations LIMIT 1").fetchone()
+                    print("ok")
+                elif args.statement is not None:
+                    for row in db.execute(args.statement):
+                        print(row)
+                else:
+                    code.interact(
+                        banner='Read-only SQLite. Use db.execute("SELECT ...").fetchall(). Exit with exit().',
+                        local={"db": db},
+                    )
+        except sqlite3.Error as error:
+            parser.exit(1, f"SQLite: {error}\n")
         return 0
     result = database_status(args.database)
     print(json.dumps(result))
