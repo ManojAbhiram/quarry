@@ -37,8 +37,48 @@ production checkout.
 ### Publish code from your workstation
 
 Stage your changed files, commit, and push your branch. Merge the PR into
-`main` before deploying. The Git push publishes source code. Image builds run on
-the VM and use its local Docker image store.
+`main`. After CI passes for a push to `main`, CD builds and publishes the API
+and web images to GitHub Container Registry with the full commit SHA as the tag.
+
+### Enable automatic rollout to OCI
+
+In GitHub, create a `production` environment and add these Actions settings.
+Use a dedicated deploy SSH key for the VM user with passwordless `sudo`.
+
+| Setting | Location | Value |
+|---|---|---|
+| `QUARRY_SSH_TARGET` | Repository variable | `ubuntu@129.225.79.170` |
+| `QUARRY_SSH_KEY` | Production environment secret | Private key matching the deploy public key installed on the VM |
+| `QUARRY_SSH_KNOWN_HOSTS` | Production environment secret | Verified SSH host key line for the VM |
+
+With the repository variable set, CD deploys the current `main` commit to the
+existing Compose installation in `/opt/quarry`. It pulls both images by digest
+using the workflow token, keeps the VM's environment and proxy override,
+takes a SQLite snapshot, and verifies `https://quarry.run.place/api/ready`.
+The two previous images keep local `:rollback` tags and the preceding Compose
+file and SQLite snapshot are saved in `/opt/quarry/cd-rollback/`. A readiness
+failure fails the job and leaves those artifacts available for recovery. The
+workflow never restores a database automatically.
+
+The deployment measures the filesystem holding Docker's data. At **85% disk
+usage or higher**, it removes old Quarry CD image tags until usage falls
+below 85% or there are no eligible images. It preserves the active and
+rollback images and skips anything referenced by a container. RAM usage
+does not trigger disk cleanup. Cleanup is limited to images on the VM.
+
+For environment-only edits on this installation, edit
+`/opt/quarry/.env.production` on the VM and apply it to the installed API
+image. Run this outside an active CD rollout.
+
+```bash
+cd /opt/quarry
+sudoedit .env.production
+sudo docker compose --project-name quarry up -d --wait --no-build --pull never --no-deps api
+sudo docker compose --project-name quarry exec -T web nginx -s reload
+curl -fsS https://quarry.run.place/api/ready
+```
+
+### Push a change
 
 ```bash
 git status --short
@@ -50,7 +90,7 @@ git push -u origin HEAD
 `git add -p` stages tracked edits. Stage any new source files explicitly before
 committing.
 
-### Pull and release on the VM
+### Build and release manually from a Git checkout
 
 ```bash
 cd /opt/quarry-main

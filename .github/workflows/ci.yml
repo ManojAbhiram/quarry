@@ -83,13 +83,18 @@ jobs:
         run: python -m pytest -q tests/browser
 
   secrets:
-    name: Secret scanning
+    name: Release tooling and secret scanning
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check deployment scripts
+        run: |
+          bash -n deploy/rollout.sh
+          bash -n deploy/prune-images.sh
+          python3 deploy/test_prune_images.py
       - name: Scan incoming commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
