@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GitHub for a Quarry release
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=4min
+Unit=quarry-cd.service
+
+[Install]
+WantedBy=timers.target

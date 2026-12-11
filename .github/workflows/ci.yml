@@ -94,7 +94,7 @@ jobs:
         run: |
           bash -n deploy/rollout.sh
           bash -n deploy/prune-images.sh
-          python3 deploy/test_prune_images.py
+          python3 -m unittest discover -s deploy -p 'test_*.py'
       - name: Scan incoming commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

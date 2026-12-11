@@ -42,23 +42,28 @@ and web images to GitHub Container Registry with the full commit SHA as the tag.
 
 ### Enable automatic rollout to OCI
 
-In GitHub, create a `production` environment and add these Actions settings.
-Use a dedicated deploy SSH key for the VM user with passwordless `sudo`.
+On the production VM, install the poller and its systemd units from a trusted
+Quarry checkout. The timer uses outbound HTTPS to GitHub and GHCR. GitHub
+Actions publishes the images, and the VM deploys once it sees a successful
+publication for the current `main` commit. It pulls the public Quarry images
+by digest and checks each image's source commit.
 
-| Setting | Location | Value |
-|---|---|---|
-| `QUARRY_SSH_TARGET` | Repository variable | `ubuntu@129.225.79.170` |
-| `QUARRY_SSH_KEY` | Production environment secret | Private key matching the deploy public key installed on the VM |
-| `QUARRY_SSH_KNOWN_HOSTS` | Production environment secret | Verified SSH host key line for the VM |
+```bash
+sudo install -D -m 644 deploy/pull-release.py /usr/local/lib/quarry-cd/pull-release.py
+sudo install -m 644 deploy/quarry-cd.service deploy/quarry-cd.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now quarry-cd.timer
+sudo systemctl start quarry-cd.service
+journalctl -u quarry-cd.service -n 100 --no-pager
+```
 
-With the repository variable set, CD deploys the current `main` commit to the
-existing Compose installation in `/opt/quarry`. It pulls both images by digest
-using the workflow token, keeps the VM's environment and proxy override,
-takes a SQLite snapshot, and verifies `https://quarry.run.place/api/ready`.
-The two previous images keep local `:rollback` tags and the preceding Compose
-file and SQLite snapshot are saved in `/opt/quarry/cd-rollback/`. A readiness
-failure fails the job and leaves those artifacts available for recovery. The
-workflow never restores a database automatically.
+The service checks for updates about every four minutes. It uses the existing
+Compose installation in `/opt/quarry`, keeps the VM's environment and proxy
+override, takes a SQLite snapshot, and verifies
+`https://quarry.run.place/api/ready`. The previous API and web images keep
+local `:rollback` tags. The preceding Compose file and database snapshot are
+in `/opt/quarry/cd-rollback/`. A failed rollout is visible in the service log.
+The service never restores a database automatically.
 
 The deployment measures the filesystem holding Docker's data. At **85% disk
 usage or higher**, it removes old Quarry CD image tags until usage falls

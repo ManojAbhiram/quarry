@@ -13,7 +13,6 @@ mapfile -t release < "$bundle/release"
 commit=${release[0]}
 api_ref=${release[1]}
 web_ref=${release[2]}
-registry_user=${release[3]}
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
 [[ "$api_ref" =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+-api@sha256:[0-9a-f]{64}$ ]]
 [[ "$web_ref" =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+-web@sha256:[0-9a-f]{64}$ ]]
@@ -35,11 +34,12 @@ for name in ("api", "web"):
 curl -fsS --max-time 10 http://127.0.0.1:8080/api/ready
 prune_quarry_images
 
-mkdir "$bundle/docker-auth"
-docker --config "$bundle/docker-auth" login ghcr.io --username "$registry_user" --password-stdin < "$bundle/token"
-docker --config "$bundle/docker-auth" pull "$api_ref"
-docker --config "$bundle/docker-auth" pull "$web_ref"
-rm -f -- "$bundle/token" "$bundle/docker-auth/config.json"
+docker pull "$api_ref"
+docker pull "$web_ref"
+for image in "$api_ref" "$web_ref"; do
+    revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+    [[ "$revision" == "$commit" ]]
+done
 
 for service in api web; do
     container=$("${compose[@]}" ps --quiet "$service")

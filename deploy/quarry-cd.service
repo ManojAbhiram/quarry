@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy Quarry's latest published main release
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+StateDirectory=quarry-cd
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/quarry-cd/pull-release.py
+TimeoutStartSec=15min

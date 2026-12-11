@@ -1,4 +1,5 @@
 name: CD
+run-name: Publish ${{ github.event.workflow_run.head_sha }}
 
 on:
   workflow_run:
@@ -18,16 +19,12 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      api: ${{ steps.images.outputs.api }}
-      web: ${{ steps.images.outputs.web }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
       - name: Publish commit-tagged images
-        id: images
         env:
           COMMIT: ${{ github.event.workflow_run.head_sha }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -37,72 +34,8 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null' EXIT
           for service in api web; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
-            metadata="$RUNNER_TEMP/quarry-$service.json"
             docker buildx build --platform linux/amd64 --push \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$COMMIT" \
-              --metadata-file "$metadata" --tag "$image:$COMMIT" "apps/$service"
-            digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$metadata")
-            echo "$service=$image@$digest" >> "$GITHUB_OUTPUT"
+              --tag "$image:$COMMIT" "apps/$service"
           done
-
-  deploy:
-    if: vars.QUARRY_SSH_TARGET != ''
-    needs: publish
-    runs-on: ubuntu-latest
-    environment: production
-    concurrency:
-      group: quarry-production
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          persist-credentials: false
-      - name: Roll out on OCI
-        env:
-          COMMIT: ${{ github.event.workflow_run.head_sha }}
-          SSH_TARGET: ${{ vars.QUARRY_SSH_TARGET }}
-          SSH_KEY: ${{ secrets.QUARRY_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.QUARRY_SSH_KNOWN_HOSTS }}
-          API_IMAGE: ${{ needs.publish.outputs.api }}
-          WEB_IMAGE: ${{ needs.publish.outputs.web }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [[ "$COMMIT" != "$main" ]]; then
-            echo "A newer commit is on main. Skipping production rollout of $COMMIT."
-            exit 0
-          fi
-          : "${SSH_KEY:?Set the production QUARRY_SSH_KEY secret}"
-          : "${SSH_KNOWN_HOSTS:?Set the production QUARRY_SSH_KNOWN_HOSTS secret}"
-          [[ "$SSH_TARGET" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
-          umask 077
-          stage=$(mktemp -d)
-          trap 'rm -rf -- "$stage"' EXIT
-          mkdir "$stage/release"
-          printf '%s\n' "$SSH_KEY" > "$stage/key"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$stage/known_hosts"
-          printf '%s' "$GH_TOKEN" > "$stage/release/token"
-          printf '%s\n' "$COMMIT" "$API_IMAGE" "$WEB_IMAGE" "$GITHUB_ACTOR" > "$stage/release/release"
-          cp docker-compose.yml deploy/rollout.sh deploy/prune-images.sh "$stage/release/"
-
-          remote=$(cat <<'REMOTE'
-          set -euo pipefail
-          umask 077
-          bundle=$(mktemp -d)
-          trap 'rm -rf -- "$bundle"' EXIT
-          tar -xf - -C "$bundle"
-          bash "$bundle/rollout.sh" "$bundle"
-          REMOTE
-          )
-          tar -C "$stage/release" -cf - . |
-            ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-              -o "UserKnownHostsFile=$stage/known_hosts" -i "$stage/key" \
-              "$SSH_TARGET" "sudo -n bash -c $(printf '%q' "$remote")"
-          curl -fsS --retry 5 --retry-all-errors --max-time 15 https://quarry.run.place/api/ready
