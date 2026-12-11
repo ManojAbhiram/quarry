@@ -1,3 +1,4 @@
+from email.message import Message
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -16,7 +17,7 @@ def smtp_configured() -> bool:
     return bool(settings.SMTP_USERNAME.strip() and settings.SMTP_PASSWORD.replace(" ", ""))
 
 
-async def _deliver(msg: MIMEMultipart) -> None:
+async def _deliver(msg: Message) -> None:
     """Send via SMTP. Port 465 uses implicit TLS; anything else uses STARTTLS."""
     username = settings.SMTP_USERNAME.strip()
     # Google shows app passwords as "abcd efgh ijkl mnop"; the spaces are not part of it.
@@ -36,6 +37,14 @@ async def _deliver(msg: MIMEMultipart) -> None:
         start_tls=not use_ssl,
         timeout=20,
     )
+
+
+async def send_product_suggestion(recipient: str, name: str, email: str, suggestion: str) -> None:
+    msg = MIMEText(f"From: {name} ({email})\n\n{suggestion}", "plain", "utf-8")
+    msg["Subject"] = "Quarry product suggestion"
+    msg["To"] = recipient
+    msg["Reply-To"] = email
+    await _deliver(msg)
 
 
 async def send_password_reset_email(to_email: str, reset_token: str) -> None:

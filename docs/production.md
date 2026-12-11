@@ -253,6 +253,10 @@ for an existing password-based account you control. Confirm that the email
 arrives and that its link uses the public URL. Quarry also uses this SMTP
 configuration for team invitations.
 
+The public product suggestion form sends to `SUGGESTIONS_ADMIN_EMAIL`. Leave
+it blank to use `SMTP_USERNAME` when that setting is an email address. The
+visitor's email goes into `Reply-To` so the admin can reply directly.
+
 For timeouts, check outbound connectivity from the API container. Use port
 587 or 465 for Gmail. OCI blocks outbound port 25 by default on newer
 tenancies. An authentication failure points to the SMTP username, App Password,

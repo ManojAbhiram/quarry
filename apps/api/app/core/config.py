@@ -66,6 +66,7 @@ class Settings:
     SMTP_USERNAME: str = os.getenv("SMTP_USERNAME", "")
     SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
     SMTP_FROM: str = os.getenv("SMTP_FROM", "")
+    SUGGESTIONS_ADMIN_EMAIL: str = os.getenv("SUGGESTIONS_ADMIN_EMAIL", "")
 
     # Frontend URL & password reset
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:3000")

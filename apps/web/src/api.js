@@ -187,10 +187,11 @@ async function requestDownload(path, filename) {
   URL.revokeObjectURL(url)
 }
 
-/** A request that carries no credentials and never tries to refresh a session (for the public opt-out page). */
+/** A public request that carries no credentials and never tries to refresh a session. */
 async function publicRequest(method, path, body) {
   const res = await send(`${BASE}${path}`, {
     method,
+    credentials: 'omit',
     headers: { 'Content-Type': 'application/json' },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
@@ -200,6 +201,7 @@ async function publicRequest(method, path, body) {
 }
 
 export const api = {
+  sendProductSuggestion: (suggestion) => publicRequest('POST', '/product-suggestions', suggestion),
   get: (path) => request('GET', path),
   post: (path, body) => request('POST', path, body),
   put: (path, body) => request('PUT', path, body),

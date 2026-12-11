@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Eye, EyeOff, AlertCircle, Moon, Sun, Target, Building2, FileDown } from 'lucide-react'
+import { Eye, EyeOff, AlertCircle, Target, Building2, FileDown } from 'lucide-react'
 import { Field } from '../../components/kit'
-import { useTheme } from '../../context/ThemeContext'
 import BrandLogo from '../../components/BrandLogo'
 import PaletteSwitcher from '../../components/PaletteSwitcher'
+import ThemeSwitcher from '../../components/ThemeSwitcher'
 import Backdrop from '../../components/motion/Backdrop'
 import Reveal from '../../components/motion/Reveal'
 import SplitHeading from '../../components/motion/SplitHeading'
@@ -51,21 +51,6 @@ export function useForm(initial, rules) {
   }
 }
 
-function ThemeButton() {
-  const { theme, toggleTheme } = useTheme()
-  const dark = theme === 'dark'
-  return (
-    <button
-      type="button"
-      onClick={toggleTheme}
-      aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
-      className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface/80 text-muted shadow-sm backdrop-blur-md transition-all duration-200 hover:bg-surface hover:text-ink hover:shadow-md active:scale-95"
-    >
-      {dark ? <Sun aria-hidden="true" className="h-4 w-4" /> : <Moon aria-hidden="true" className="h-4 w-4" />}
-    </button>
-  )
-}
-
 const POINTS = [
   { icon: Target, title: 'Ideal customer profiles', text: 'Describe your product and get the kinds of companies that fit.' },
   { icon: Building2, title: 'Enriched companies', text: 'Source companies and enrich them with contacts and tech stack.' },
@@ -99,13 +84,13 @@ export function AuthLayout({ title, description, children, footer }) {
 
       <main className="relative z-10 flex min-w-0 flex-1 flex-col">
         <div className="flex items-center justify-between px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2 md:invisible">
+          <Link to="/" aria-label="Quarry home" className="flex items-center gap-2 md:hidden">
             <BrandLogo title="" className="h-8 w-8" />
             <span className="text-base font-black tracking-tight">Quarry</span>
-          </div>
-          <div className="flex items-center gap-2">
+          </Link>
+          <div className="ml-auto flex items-center gap-2">
             <PaletteSwitcher />
-            <ThemeButton />
+            <ThemeSwitcher />
           </div>
         </div>
         <div className="flex flex-1 items-start justify-center px-4 pb-10 pt-4 sm:px-6 md:items-center md:pt-0">
@@ -125,10 +110,10 @@ export function AuthLayout({ title, description, children, footer }) {
 
       <aside className="relative z-0 hidden w-[44%] max-w-[640px] shrink-0 flex-col justify-between overflow-hidden border-r border-line bg-head/60 p-10 backdrop-blur-sm md:order-first md:flex lg:p-14">
         <Backdrop />
-        <div className="relative flex items-center gap-2.5">
+        <Link to="/" aria-label="Quarry home" className="relative flex w-fit items-center gap-2.5">
           <BrandLogo title="" className="h-10 w-10" />
           <span className="text-xl font-black tracking-tight">Quarry</span>
-        </div>
+        </Link>
         <Reveal className="relative">
           <SplitHeading as="p" className="text-4xl font-black leading-[1.1] tracking-tight lg:text-5xl">
             Find the companies worth contacting.

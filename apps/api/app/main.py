@@ -13,6 +13,7 @@ from app.api import auth, users, requests, leads, request_intake, competitors, t
 from app.api import google_auth
 from app.api import connections
 from app.api import organizations
+from app.api import product_suggestions
 from app.api import jobs as jobs_router
 from app import jobs
 from app.services import pipeline_jobs
@@ -64,8 +65,8 @@ async def missing_ai_connection(request: Request, exc: ConnectionRequired):
 
 
 @app.exception_handler(RequestValidationError)
-async def safe_connection_validation(request: Request, exc: RequestValidationError):
-    if '/users/me/ai-connection' in request.url.path:
+async def safe_request_validation(request: Request, exc: RequestValidationError):
+    if '/users/me/ai-connection' in request.url.path or request.url.path.endswith('/product-suggestions'):
         return JSONResponse(status_code=422, content={'detail': [
             {'loc': list(error['loc']), 'msg': error['msg'], 'type': error['type']}
             for error in exc.errors()
@@ -99,6 +100,7 @@ app.include_router(competitors.router, prefix=settings.API_V1_STR)
 app.include_router(tech_stack.router, prefix=settings.API_V1_STR)
 app.include_router(organizations.router, prefix=settings.API_V1_STR)
 app.include_router(google_auth.router, prefix=settings.API_V1_STR)
+app.include_router(product_suggestions.router, prefix=settings.API_V1_STR)
 app.include_router(lead_lists_router.router, prefix=settings.API_V1_STR)
 app.include_router(jobs_router.router, prefix=settings.API_V1_STR)
 app.include_router(verification_router.router, prefix=settings.API_V1_STR)

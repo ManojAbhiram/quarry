@@ -6,15 +6,18 @@ import { applyPalette, getSavedPalette } from '../config/palettes';
 applyPalette(getSavedPalette());
 
 const ThemeContext = createContext();
+const DARK_MODE_QUERY = '(prefers-color-scheme: dark)';
 
 export function ThemeProvider({ children }) {
-  const [theme, setTheme] = useState(() => {
+  const [themeMode, setThemeMode] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.THEME);
       if (saved === 'dark' || saved === 'light') return saved;
-    } catch (_) { }
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } catch { /* storage can be unavailable */ }
+    return 'system';
   });
+  const [prefersDark, setPrefersDark] = useState(() => window.matchMedia(DARK_MODE_QUERY).matches);
+  const theme = themeMode === 'system' ? (prefersDark ? 'dark' : 'light') : themeMode;
 
   const [palette, setPaletteState] = useState(getSavedPalette);
   const setPalette = (id) => {
@@ -26,29 +29,25 @@ export function ThemeProvider({ children }) {
     const root = window.document.documentElement;
     root.classList.remove('light', 'dark');
     root.classList.add(theme);
-    try {
-      localStorage.setItem(STORAGE_KEYS.THEME, theme);
-    } catch (_) { }
   }, [theme]);
 
   useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = (e) => {
-      const saved = localStorage.getItem(STORAGE_KEYS.THEME);
-      if (!saved) {
-        setTheme(e.matches ? 'dark' : 'light');
-      }
-    };
+    try {
+      // The pre-paint theme script already treats a missing override as the system preference.
+      if (themeMode === 'system') localStorage.removeItem(STORAGE_KEYS.THEME);
+      else localStorage.setItem(STORAGE_KEYS.THEME, themeMode);
+    } catch { /* storage can be unavailable */ }
+  }, [themeMode]);
+
+  useEffect(() => {
+    const mq = window.matchMedia(DARK_MODE_QUERY);
+    const handleChange = (e) => setPrefersDark(e.matches);
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
   }, []);
 
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  };
-
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme, palette, setPalette }}>
+    <ThemeContext.Provider value={{ themeMode, setThemeMode, palette, setPalette }}>
       {children}
     </ThemeContext.Provider>
   );

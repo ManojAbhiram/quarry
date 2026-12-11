@@ -129,6 +129,22 @@ describe('NewRequest step 1', () => {
     expect(api.createRequest).toHaveBeenCalledWith(expect.objectContaining({ product_intake: intake }), 'r1')
   })
 
+  it('does not fill in SaaS assumptions when describing a physical product', async () => {
+    api.analyzeSource.mockResolvedValue({})
+    api.generateStructuredIcp.mockResolvedValue(ICP)
+    setup([])
+    const description = 'We make reusable transit crates for warehouses and logistics companies in India.'
+    fireEvent.change(screen.getByLabelText(/product description/i), { target: { value: description } })
+    await userEvent.click(generateButton())
+    expect(api.generateStructuredIcp).toHaveBeenCalledWith(expect.objectContaining({
+      product_description: description,
+      product_category: '',
+      deployment_model: '',
+      pricing_model: '',
+      deal_size_acv: '',
+    }), 'r1')
+  })
+
   it('uses the website URL when generating directly from the Website tab', async () => {
     api.analyzeSource.mockResolvedValue({ product_description: 'Dispatch for solar installers' })
     api.generateStructuredIcp.mockResolvedValue(ICP)
@@ -268,7 +284,7 @@ describe('NewRequest step 2', () => {
 
   it('opens straight on the ICP for a draft that already has one, with all six sections', async () => {
     await open()
-    ;['Firmographics', 'Technographics', 'Team & decision makers', 'Buying signals', 'Compliance needs', 'Deployment preferences'].forEach((n) => expect(screen.getByRole('region', { name: n })).toBeInTheDocument())
+    ;['Firmographics', 'Equipment & systems', 'Team & decision makers', 'Buying signals', 'Compliance needs', 'Delivery preferences'].forEach((n) => expect(screen.getByRole('region', { name: n })).toBeInTheDocument())
   })
 
   it('saves the draft and confirms with a toast', async () => {

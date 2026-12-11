@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
-import { AlertTriangle, Bell, Check, ChevronDown, FolderDot, Gauge, HelpCircle, Info, LogOut, Moon, PanelLeft, Plug, Plus, Search, ShieldCheck, Sun, UserCircle, Users } from 'lucide-react'
+import { AlertTriangle, Bell, Check, ChevronDown, FolderDot, Gauge, HelpCircle, Info, LogOut, PanelLeft, Plug, Plus, Search, ShieldCheck, UserCircle, Users } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { useTheme } from '../context/ThemeContext'
 import { useLeads } from '../context/LeadContext'
 import { Menu } from './kit'
 import BrandLogo from './BrandLogo'
 import PaletteSwitcher from './PaletteSwitcher'
+import ThemeSwitcher from './ThemeSwitcher'
 import OrgSwitcher from './OrgSwitcher'
 import HelpDrawer from './HelpDrawer'
 import { SIDEBAR_ID } from './sidebar/Sidebar'
@@ -39,7 +39,6 @@ function NotificationIcon({ type, quiet }) {
  */
 export default function Header({ sidebar, quiet = false }) {
   const { user, logout } = useAuth()
-  const { theme, toggleTheme } = useTheme()
   const { requests, globalSearchQuery, setGlobalSearchQuery, notifications, markAllRead, toggleRead, clearNotification } = useLeads()
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -228,9 +227,7 @@ export default function Header({ sidebar, quiet = false }) {
 
           <PaletteSwitcher />
 
-          <button type="button" aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} onClick={toggleTheme} className={ICON_BUTTON}>
-            {theme === 'light' ? <Moon aria-hidden="true" className="h-4 w-4" /> : <Sun aria-hidden="true" className="h-4 w-4" />}
-          </button>
+          <ThemeSwitcher />
 
           {standalone && (
             <Menu

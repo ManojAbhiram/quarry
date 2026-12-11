@@ -175,14 +175,14 @@ function RequestEditor({ requestId }) {
 
   const buildIntake = (source = {}) => ({
     product_name: productName.trim() || source.product_name || 'Generic Product',
-    product_category: details.productCategory || source.product_category || 'B2B SaaS',
-    one_liner: details.oneLiner || source.one_liner || description.trim().slice(0, 120) || 'Enterprise software solution.',
-    deployment_model: details.deploymentModel || source.deployment_model || 'SaaS',
-    primary_value_prop: details.primaryValueProp || source.primary_value_prop || 'Core product features.',
-    pricing_model: details.pricingModel || source.pricing_model || 'Seat',
+    product_category: details.productCategory || source.product_category || '',
+    one_liner: details.oneLiner || source.one_liner || description.trim().slice(0, 120),
+    deployment_model: details.deploymentModel || source.deployment_model || '',
+    primary_value_prop: details.primaryValueProp || source.primary_value_prop || '',
+    pricing_model: details.pricingModel || source.pricing_model || '',
     current_customers: details.currentCustomers || source.current_customers || null,
-    existing_competitors: details.existingCompetitors || source.existing_competitors || 'Generic alternatives',
-    deal_size_acv: details.dealSizeAcv || '$20K–$50K ARR',
+    existing_competitors: details.existingCompetitors || source.existing_competitors || '',
+    deal_size_acv: details.dealSizeAcv || source.deal_size_acv || '',
     target_geographies: (details.targetGeographies || []).join(', ') || 'India',
     request_goal: 'net-new pipeline',
     product_description: [...new Set([

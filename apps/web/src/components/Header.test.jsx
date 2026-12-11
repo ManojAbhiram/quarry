@@ -5,7 +5,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom'
 
 const mocks = vi.hoisted(() => ({
   logout: vi.fn(),
-  toggleTheme: vi.fn(),
+  setThemeMode: vi.fn(),
   setGlobalSearchQuery: vi.fn(),
   markAllRead: vi.fn(),
   leads: {},
@@ -15,7 +15,7 @@ vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({ user: { name: 'Asha Rao', email: 'asha@acme.co' }, logout: mocks.logout }),
 }))
 vi.mock('../context/ThemeContext', () => ({
-  useTheme: () => ({ theme: 'light', toggleTheme: mocks.toggleTheme, palette: 'quarry', setPalette: vi.fn() }),
+  useTheme: () => ({ themeMode: 'system', setThemeMode: mocks.setThemeMode, palette: 'quarry', setPalette: vi.fn() }),
 }))
 vi.mock('../context/LeadContext', () => ({ useLeads: () => mocks.leads }))
 
@@ -164,9 +164,12 @@ describe('Header', () => {
     expect(screen.getByRole('button', { name: 'DACH agencies' })).toHaveAttribute('aria-current', 'true')
   })
 
-  it('switches theme from a labelled button', async () => {
+  it('offers System, Light and Dark appearance options', async () => {
     renderHeader()
-    await userEvent.click(screen.getByRole('button', { name: 'Switch to dark mode' }))
-    expect(mocks.toggleTheme).toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Appearance' }))
+    expect(screen.getByRole('menuitemradio', { name: /System/ })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.keyboard('{End}{Enter}')
+    expect(mocks.setThemeMode).toHaveBeenCalledWith('dark')
+    expect(screen.getByRole('button', { name: 'Appearance' })).toHaveFocus()
   })
 })

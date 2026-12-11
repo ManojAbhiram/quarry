@@ -121,6 +121,50 @@ async def signup(page, workspace, handle):
     await expect(page.get_by_role("dialog")).to_have_count(0)
 
 
+async def test_public_product_and_suggestion(origin, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core.config import settings
+    from app.services import email
+
+    deliver = AsyncMock()
+    monkeypatch.setattr(email, "_deliver", deliver)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "sender@example.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "mock-smtp-password")
+    monkeypatch.setattr(settings, "SUGGESTIONS_ADMIN_EMAIL", "admin@example.com")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        page = await browser.new_page(base_url=origin, viewport={"width": 390, "height": 844})
+        await page.goto("/")
+        await expect(page.get_by_role("heading", level=1)).to_contain_text("Find the right companies")
+        assert await page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+        appearance = page.get_by_role("button", name="Appearance")
+        await appearance.click()
+        await expect(page.get_by_role("menuitemradio", name="System", exact=False)).to_have_attribute("aria-checked", "true")
+        await page.emulate_media(color_scheme="dark")
+        await expect(page.locator("html")).to_have_class("dark")
+        await page.get_by_role("menuitemradio", name="Light", exact=True).click()
+        await expect(page.locator("html")).to_have_class("light")
+        await page.get_by_role("button", name="Colour palette").click()
+        await page.get_by_role("menuitemradio", name="Midnight", exact=False).click()
+        await expect(page.locator("html")).to_have_attribute("data-palette", "midnight")
+        await page.get_by_role("tab", name="Research my list").click()
+        await expect(page.get_by_role("heading", name="Start with companies you know")).to_be_visible()
+        await page.get_by_role("textbox", name="Name", exact=True).fill("Riley")
+        await page.get_by_role("textbox", name="Email", exact=True).fill("visitor@example.com")
+        await page.get_by_role("textbox", name="Suggestion", exact=True).fill("Add a team size filter.")
+        await page.get_by_role("button", name="Send suggestion").click()
+        await expect(page.get_by_role("status")).to_contain_text("Suggestion sent")
+        assert deliver.await_args.args[0]["To"] == "admin@example.com"
+        await page.get_by_role("link", name="Get started").click()
+        await expect(page.get_by_role("heading", name="Create your account")).to_be_visible()
+        await appearance.click()
+        await expect(page.get_by_role("menuitemradio", name="Light", exact=True)).to_have_attribute("aria-checked", "true")
+        await page.get_by_role("menuitemradio", name="System", exact=False).click()
+        await expect(page.locator("html")).to_have_class("dark")
+        await browser.close()
+
+
 async def post(page, path, data):
     cookies = await page.context.cookies()
     csrf = next(cookie["value"] for cookie in cookies if cookie["name"] == "quarry_csrf")

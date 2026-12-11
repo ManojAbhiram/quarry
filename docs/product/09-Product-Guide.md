@@ -176,16 +176,16 @@ A useful ICP describes the companies and people most likely to benefit from your
 
 | Brief element | Example for a fictional product |
 |---|---|
-| Product | Northstar Cloud Cost Review |
-| Value | Identify unnecessary cloud spend and prioritize savings |
-| Target company | B2B SaaS businesses with 50-200 employees |
-| Geography | United Kingdom and Ireland |
-| Relevant context | Production cloud platform; in-house engineering team |
-| Buyer roles | Head of Platform, VP Engineering, FinOps Lead |
-| Exclusions | Consultancies and consumer-only businesses |
+| Product | Reusable transit crates |
+| Value | Reduce packaging waste and damage during repeat shipments |
+| Target company | Logistics and distribution businesses with multiple warehouse sites |
+| Geography | Maharashtra and Gujarat |
+| Relevant context | Recurring shipments between regional distribution centres |
+| Buyer roles | Procurement Manager, Head of Operations, Warehouse Manager |
+| Exclusions | Crate manufacturers and consumer-only delivery businesses |
 | First target count | 25 companies |
 
-Write a concrete description rather than a broad slogan. For example: "Northstar helps B2B SaaS engineering teams identify waste in cloud costs. We want UK and Irish companies with 50-200 employees and an in-house platform team. Prioritize platform or engineering leaders. Exclude consulting agencies and consumer-only apps."
+Write a concrete description of the physical product, service, or software you sell. For example, “We manufacture reusable transit crates for repeat shipments. Find logistics and distribution companies in Maharashtra and Gujarat with more than one warehouse. Prioritize procurement and operations leaders. Exclude other crate manufacturers.”
 
 ### Choose Useful Source Material
 
@@ -212,7 +212,7 @@ flowchart LR
 
 1. Open **Requests > New request**.
 2. Select **Generate from ICP**.
-3. Enter **Request name**, such as `UK SaaS platform teams`. The name is required and can contain up to 200 characters.
+3. Enter **Request name**, such as `Transit crate buyers in western India`. The name is required and can contain up to 200 characters.
 4. Add an optional **Description** and choose the available **Primary goal** and **Target team size**.
 5. Select **Create request** to open Product input.
 
@@ -223,7 +223,7 @@ flowchart LR
 3. For a public page, choose **Website**, enter **Website URL**, and select **Scrape**. Review the Extracted summary.
 4. For files, choose **Documents > Choose files** and select TXT, text-based PDF, DOCX, or PPTX material.
 5. Review any product fields already filled in. Description/document extraction is part of **Generate ICP**, rather than a separate earlier step; check the resulting details before finalizing your target.
-6. Complete **Additional product details** where useful: category, one-liner, deployment, value proposition, pricing, customers, competitors, deal size, and geography.
+6. Complete **Additional product details** where useful: category, one-liner, delivery model, value proposition, pricing, customers, competitors, deal size, and geography.
 7. Set **Target geographies** explicitly and choose **Number of leads** between 1 and 200.
 8. Select **Generate ICP** to move to profile review.
 
@@ -244,11 +244,11 @@ The ICP review step turns your product brief into editable targeting criteria. R
 | Section | What to look for |
 |---|---|
 | Firmographics | Industry, size, geography, and company type |
-| Technographics | Relevant platforms and technology context |
+| Equipment & systems | Relevant equipment, systems, or software, when they affect fit |
 | Team & decision makers | Appropriate departments and buyer roles |
 | Buying signals | Events that may make your offer timely |
 | Compliance needs | Applicable business requirements to review |
-| Deployment preferences | Suitable hosting or delivery model |
+| Delivery preferences | Suitable delivery, installation, service coverage, or hosting |
 
 1. Open each card and use **Show more** to inspect hidden bullets.
 2. Select **Edit**, enter **One bullet per line**, and select **Save changes**.

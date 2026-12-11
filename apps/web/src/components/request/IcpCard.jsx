@@ -5,11 +5,11 @@ import { Pencil, Check, ChevronDown, ChevronUp, AlertTriangle, CheckCircle2, Cir
 
 const CARD_META = {
   firmographic: { label: 'Firmographics', Icon: Layers },
-  technographic: { label: 'Technographics', Icon: Terminal },
+  technographic: { label: 'Equipment & systems', Icon: Terminal },
   team_structure: { label: 'Team & decision makers', Icon: UserCheck },
   buying_signals: { label: 'Buying signals', Icon: Activity },
   compliance: { label: 'Compliance needs', Icon: Shield },
-  deployment_pref: { label: 'Deployment preferences', Icon: Globe },
+  deployment_pref: { label: 'Delivery preferences', Icon: Globe },
 }
 
 /** High / low / medium confidence as text plus an icon, never colour alone. Unset is treated as high, as before. */

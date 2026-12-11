@@ -2,17 +2,17 @@ import { useId, useState } from 'react'
 import { ChevronDown, X } from 'lucide-react'
 import { Field } from '../kit'
 
-const ACV_OPTIONS = ['Under $10k', '$10k to $25k', '$25k to $50k', '$50k to $100k', '$100k to $250k', '$250k+']
-const DEPLOY_OPTIONS = ['SaaS', 'Self-hosted', 'Hybrid', 'On-Premise']
-const PRICING_OPTIONS = ['Per Seat', 'Usage Based', 'Flat', 'Open-Core', 'Freemium']
+const DELIVERY_OPTIONS = ['Direct shipment', 'Distributor network', 'Made to order', 'On-site service', 'Remote service', 'SaaS', 'Self-hosted', 'Hybrid', 'On-Premise']
+const PRICING_OPTIONS = ['Per unit', 'Bulk pricing', 'Per project', 'Service contract', 'Subscription', 'Per Seat', 'Usage Based', 'Flat', 'Open-Core', 'Freemium']
 const GEOGRAPHIES = ['India', 'USA', 'UK', 'Europe', 'APAC', 'LATAM', 'Global']
-const PREDEFINED_CATEGORIES = ['Healthcare', 'FinTech', 'SaaS', 'Analytics', 'Security', 'HR Tech', 'DevTools', 'EdTech']
+const PREDEFINED_CATEGORIES = ['Manufacturing', 'Industrial supplies', 'Packaging', 'Wholesale and distribution', 'Logistics', 'Professional services', 'Facilities services', 'Healthcare', 'FinTech', 'SaaS', 'Analytics', 'Security', 'HR Tech', 'DevTools', 'EdTech']
 
-function Select({ options, placeholder, ...props }) {
+function Select({ options, placeholder, value = '', ...props }) {
+  const choices = value && !options.includes(value) ? [...options, value] : options
   return (
-    <Field as="select" {...props}>
+    <Field as="select" value={value} {...props}>
       <option value="">{placeholder}</option>
-      {options.map((o) => (
+      {choices.map((o) => (
         <option key={o} value={o}>
           {o}
         </option>
@@ -28,10 +28,6 @@ export default function AdditionalDetails({ values, onChange, disabled = false }
   const panelId = useId()
   const set = (k) => (e) => onChange({ ...values, [k]: e.target.value })
   const geos = values.targetGeographies || []
-
-  // A value that came from analysis or a saved draft may not be one of the presets: keep it selectable.
-  const categories = [...PREDEFINED_CATEGORIES, ...(values.productCategory && !PREDEFINED_CATEGORIES.includes(values.productCategory) ? [values.productCategory] : [])].sort()
-  const pricing = [...PRICING_OPTIONS, ...(values.pricingModel && !PRICING_OPTIONS.includes(values.pricingModel) ? [values.pricingModel] : [])].sort()
 
   const toggleGeo = (geo) => onChange({ ...values, targetGeographies: geos.includes(geo) ? geos.filter((g) => g !== geo) : [...geos, geo] })
 
@@ -59,14 +55,14 @@ export default function AdditionalDetails({ values, onChange, disabled = false }
 
       {open && (
         <div id={panelId} className="grid grid-cols-1 gap-5 border-t border-line p-5 md:grid-cols-2">
-          <Select label="Product category" placeholder="Select a category" options={categories} value={values.productCategory || ''} onChange={set('productCategory')} disabled={disabled} hint="Helps match the right taxonomy." />
+          <Select label="Product category" placeholder="Select a category" options={PREDEFINED_CATEGORIES} value={values.productCategory || ''} onChange={set('productCategory')} disabled={disabled} hint="Helps match the right taxonomy." />
           <Field label="One-liner" value={values.oneLiner || ''} onChange={set('oneLiner')} disabled={disabled} placeholder="One sentence describing what you do" hint="Under 15 words reads best." />
-          <Select label="Deployment model" placeholder="Select a model" options={DEPLOY_OPTIONS} value={values.deploymentModel || ''} onChange={set('deploymentModel')} disabled={disabled} />
+          <Select label="Delivery model" placeholder="Select a model" options={DELIVERY_OPTIONS} value={values.deploymentModel || ''} onChange={set('deploymentModel')} disabled={disabled} />
           <Field label="Primary value proposition" value={values.primaryValueProp || ''} onChange={set('primaryValueProp')} disabled={disabled} placeholder="What core problem do you solve?" hint="Matched against company pain points." />
-          <Select label="Pricing model" placeholder="Select a pricing model" options={pricing} value={values.pricingModel || ''} onChange={set('pricingModel')} disabled={disabled} />
+          <Select label="Pricing model" placeholder="Select a pricing model" options={PRICING_OPTIONS} value={values.pricingModel || ''} onChange={set('pricingModel')} disabled={disabled} />
           <Field label="Current customers" value={values.currentCustomers || ''} onChange={set('currentCustomers')} disabled={disabled} placeholder="Notable customers, comma separated" hint="Used to find lookalike companies." />
           <Field label="Existing competitors" value={values.existingCompetitors || ''} onChange={set('existingCompetitors')} disabled={disabled} placeholder="Key competitors in your space" />
-          <Select label="Deal size / ACV range" placeholder="Select an ACV range" options={ACV_OPTIONS} value={values.dealSizeAcv || ''} onChange={set('dealSizeAcv')} disabled={disabled} />
+          <Field label="Typical deal size" placeholder="e.g. ₹2–5 lakh per order" value={values.dealSizeAcv || ''} onChange={set('dealSizeAcv')} disabled={disabled} />
 
           <div className="md:col-span-2">
             <span className="label" id={`${panelId}-geo`}>

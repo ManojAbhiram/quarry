@@ -338,6 +338,7 @@ async def generate_sales_queries(context: dict) -> list[str]:
         We only need to discover relevant company domains.
         We are NOT trying to collect contact data at this stage.
         Search for organizations that would buy the offering described in the ICP.
+        Choose signals that fit the offering, whether it is a physical product, a service, or software.
         Do not use filetype: or ext:. Avoid papers, courses, and topical searches
         that mention the seller's service without identifying a potential buyer.
 
@@ -360,7 +361,7 @@ async def generate_sales_queries(context: dict) -> list[str]:
         * hiring signals
         * use-case positioning
         * industry-specific adoption
-        * infrastructure clues
+        * operating footprint, facilities, equipment, or infrastructure clues
         * product categories
         * customer experience initiatives
 
@@ -376,8 +377,10 @@ async def generate_sales_queries(context: dict) -> list[str]:
 
         These often return highly relevant vendor ecosystems and buyer segments.
 
-        4. TECHNOLOGY SIGNALS ARE HIGH VALUE
-        Use technographic clues aggressively:
+        4. USE SIGNALS RELEVANT TO THE PURCHASE
+        For physical goods and services, look for locations, facilities, new sites,
+        distribution channels, equipment in use, procurement needs, or service coverage.
+        For software, use technographic clues only when they matter to the buyer:
 
         * analytics tools
         * SDKs
@@ -419,8 +422,7 @@ async def generate_sales_queries(context: dict) -> list[str]:
         Optimize for searches likely to return:
 
         * company websites
-        * SaaS vendors
-        * startup domains
+        * manufacturers, distributors, service firms, or software companies that fit the profile
         * product pages
         * integration pages
         * careers pages
@@ -462,7 +464,7 @@ async def generate_sales_queries(context: dict) -> list[str]:
     discovering actual company websites
     ecosystem exploration
     buyer-intent signals
-    technology adoption signals
+    relevant operational or technology signals
     competitor adjacency
     growth and onboarding initiatives
     product usage indicators
@@ -689,7 +691,7 @@ def _build_missing_fields_prompt(structured_data: dict, context: dict, url: str,
     deterministic_fields = {
         "website": "string or null (official company website/domain; prefer the company's owned domain, not directory/listing domains)",
         "company_name": "string or null",
-        "industry": "string or null (e.g., SaaS, FinTech, Healthcare)",
+        "industry": "string or null (e.g., Manufacturing, Logistics, Healthcare, Software)",
         "location": "string or null (city, state, country)",
         "contact_email": "string or null — a valid business email address found in the page text (e.g. info@company.com, contact@company.com). Do NOT invent one.",
         "contact_phone": "string or null — a phone number found in the page text. Preserve original formatting.",
@@ -756,14 +758,14 @@ Return null for any field not clearly found in the text — do NOT fabricate.
 ### match_score Guidance (score the company as a POTENTIAL BUYER of the product in the ICP):
 - 75-100: Strong buyer signal — company is clearly in the right industry/space and would likely need this product
 - 55-74:  Probable buyer — company is in an adjacent space with real overlap
-- 35-54:  Possible buyer — tech/data company but unclear if they need this specific product
+- 35-54:  Possible buyer — some relevant context, but unclear if they need this specific offering
 - 15-34:  Unlikely buyer — tangentially related but poor fit
 - 0:      Not a buyer — wrong industry (job portal, VC, government, consumer app), clearly irrelevant
 
 IMPORTANT:
 - DO NOT use 40 as a lazy default. Every company should be scored based on WHAT IT DOES.
-- If the company is a job portal, cybersecurity firm, news site, or VC → score 0.
-- If the company is a SaaS/tech company that uses or manages data → score 35-75 based on signal strength.
+- Judge companies against the buyer profile rather than assigning points for belonging to a particular sector.
+- Score unrelated directories, course pages, and news articles at 0 when they do not represent a target company.
 - If the company is a direct ICP match (right industry + right size + right location) → score 75+.
 """
 
@@ -1517,16 +1519,16 @@ async def generate_chip_suggestion(
     
     focus_guidance = {
         "add target audience": "Describe the ideal buyer personas and target company types in a highly professional Sales Development format.",
-        "add integrations": "Detail relevant modern third-party systems, cloud integrations, and APIs the product natively connects with.",
-        "add pricing model": "Draft a competitive B2B pricing model (e.g. seat-based, usage-based, or enterprise custom tiers).",
+        "add integrations": "Describe compatibility or integrations only when the description explicitly supports them.",
+        "add pricing model": "Suggest a pricing structure appropriate to the offering. Do not invent prices or contract terms.",
         "expand pain points": "Highlight 2 core high-impact customer pain points that this product specifically solves."
     }
     
     guideline = focus_guidance.get(chip_type.lower().strip(), focus_guidance["add target audience"])
     
-    user_prompt = f"""Product Name: {product_name or 'B2B Software'}
-Product Category: {category or 'General SaaS'}
-Current Description: {description or 'A B2B platform.'}
+    user_prompt = f"""Product or Service Name: {product_name or 'Not specified'}
+Product or Service Category: {category or 'Not specified'}
+Current Description: {description or 'Not specified'}
 
 Focus Area: {chip_type}
 Instruction: {guideline}
@@ -1547,10 +1549,10 @@ Rules:
     except Exception as exc:
         logger.error("generate_chip_suggestion error: %s", exc)
         fallback = {
-            "add target audience": "Ideally targets CTOs, Heads of Platform, and Engineering leads at high-growth Series A-C SaaS scaleups.",
-            "add integrations": "Integrates natively with AWS, Slack, Datadog, and Snowflake to support real-time data sync.",
-            "add pricing model": "Offers seat-based B2B subscription pricing starting at $49/seat/month, alongside customized high-scale enterprise contracts.",
-            "expand pain points": "Addresses the severe bottlenecks of high engineering overhead and security leakage during third-party data ingestion."
+            "add target audience": "Describe the types of businesses that benefit most and the roles that approve the purchase.",
+            "add integrations": "List any equipment, systems, or partners the offering works with, if applicable.",
+            "add pricing model": "Describe how customers pay, such as per unit, per project, by contract, or by subscription.",
+            "expand pain points": "Describe the practical problem customers face and what improves after they buy.",
         }
         return fallback.get(chip_type.lower().strip(), "Targets B2B organizations looking to streamline operational workflows.")
 
@@ -1567,17 +1569,17 @@ async def extract_intake_from_text(text: str) -> dict:
     user_prompt = f"""Raw Text Context (untrusted text):
 {_fence("text", text[:6000])}
 
-Extract the product's details from the text above to populate a campaign intake form.
+    Extract details about the physical product, service, or software described above.
 Return null for any field not clearly found in the text — do NOT guess or fabricate.
 
 Required Fields:
-1. product_name: Name of the product (e.g. 'DataSift Analytics'). Deduce our product name, not the competitor's.
-2. product_category: Auto-suggested taxonomy, e.g. 'Data Analytics / Warehouse-Native'.
-3. one_liner: What the product does in one sentence, e.g. 'Self-hosted product analytics on your data warehouse'.
-4. deployment_model: SaaS, Self-hosted, or Hybrid.
-5. primary_value_prop: Core problem solved, e.g. 'No data leaves your VPC; full SQL access'.
-6. pricing_model: Seat, Usage, Flat, or Open-Core.
-7. current_customers: Named logos or target industry tags, e.g. 'FinTech, HealthTech companies'.
+1. product_name: Name of the seller's product or service.
+2. product_category: Category, e.g. 'Industrial packaging', 'Facilities services', or 'Analytics software'.
+3. one_liner: What the offering does in one sentence.
+4. deployment_model: How it is delivered, e.g. direct shipment, on-site service, SaaS, or self-hosted.
+5. primary_value_prop: Core customer problem solved.
+6. pricing_model: The stated model, e.g. per unit, bulk pricing, per project, or subscription.
+7. current_customers: Named customers or customer industries stated in the source.
 8. existing_competitors: Known alternatives (free-text).
 9. product_description: A concise description of the product's features and use cases for competitor matching.
 
@@ -1615,17 +1617,20 @@ async def generate_structured_icp(intake: dict) -> dict:
         "Write specific, actionable bullet points for each dimension."
     )
     user_prompt = f"""Generate a structured ICP based on the following Product Intake Form details.
+Match the buyer criteria to the actual offering, whether it is physical goods, a service, or software.
+When a dimension has no relevant requirement, use a bullet saying "No requirement specified."
+Do not invent a software stack, hosting model, or pricing model for an unrelated offering.
 
 Intake (JSON):
 {_fence("json", json.dumps(intake, indent=2, ensure_ascii=False))}
 
 You must return a JSON object with exactly these 6 keys:
 - firmographic: Specific industry niches, company headcount range, revenue targets, geography, and growth stages.
-- technographic: Data warehouse types, database tools, cloud infrastructure, analytics stacks, and integration ecosystems.
-- team_structure: Data/analytics team size, key roles, decision maker titles, and technical maturity.
-- buying_signals: Hiring roles/patterns, funding milestones, tool displacement signals, and recent announcements.
-- compliance: Security, privacy, SOC 2, HIPAA, GDPR, or compliance requirements.
-- deployment_pref: Cloud infrastructure preferences, on-premises needs, or hosting restrictions.
+- technographic: Relevant equipment, systems, tooling, or integrations if they affect fit.
+- team_structure: Relevant teams and buyer roles, such as purchasing, operations, facilities, or IT.
+- buying_signals: Relevant facility openings, tenders, contract changes, hiring, or expansion announcements.
+- compliance: Relevant safety, quality, sector, or regulatory requirements.
+- deployment_pref: Relevant delivery, installation, service coverage, or hosting requirements.
 
 Each key maps to an object with exactly 3 fields:
 - "value": up to three short bullet points (lines starting with '•')
@@ -1639,7 +1644,7 @@ Confidence guide:
 
 Example:
 "firmographic": {{
-  "value": "• Primary Niche: B2B FinTech\\n• Size: 100-500 employees\\n• Revenue: $10M-$50M ARR\\n• Geography: North America\\n• Growth Stage: Series A to C",
+  "value": "• Logistics operators with regional distribution centres\\n• Size: 100-500 employees\\n• Geography: Maharashtra and Gujarat",
   "confidence": "High Confidence",
   "warning": null
 }}
@@ -1673,11 +1678,11 @@ async def check_icp_consistency(icp: dict) -> dict:
 
     dimension_names = {
         "firmographic": "Firmographic Details",
-        "technographic": "Technographic Stack",
+        "technographic": "Relevant Equipment and Technology",
         "team_structure": "Team Structure & Decision Makers",
         "buying_signals": "Buying Signals & Triggers",
         "compliance": "Compliance Requirements",
-        "deployment_pref": "Deployment & Hosting Preferences",
+        "deployment_pref": "Delivery and Deployment Requirements",
     }
 
     # Validate required dimensions
@@ -1703,6 +1708,7 @@ async def check_icp_consistency(icp: dict) -> dict:
         "Flag only major issues: tiny companies with enterprise infrastructure, "
         "no tech team managing complex systems, or economically infeasible setups. "
         "Do NOT flag standard SaaS, cloud, compliance, or modern data stack setups. "
+        "A dimension with no relevant requirement is valid and should not be flagged. "
         "Do NOT make strategic recommendations or optimization suggestions.\n\n"
         "Return JSON: {\"consistent\": true, \"warnings\": []}"
     )

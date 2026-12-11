@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 
 vi.mock('../../api', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
-vi.mock('../../context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light', toggleTheme: vi.fn(), palette: 'indigo', setPalette: vi.fn() }) }))
+vi.mock('../../context/ThemeContext', () => ({ useTheme: () => ({ themeMode: 'system', setThemeMode: vi.fn(), palette: 'indigo', setPalette: vi.fn() }) }))
 
 const auth = { login: vi.fn(), register: vi.fn(), applyAuth: vi.fn() }
 vi.mock('../../context/AuthContext', () => ({ useAuth: () => auth }))
@@ -358,10 +358,10 @@ describe('Auth screen visual layer', () => {
     expect(screen.getByTestId('auth-aurora')).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('offers the palette switcher and theme toggle', () => {
+  it('offers the palette switcher and appearance control', () => {
     open()
     expect(screen.getByRole('button', { name: /Colour palette/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Switch to dark theme/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Appearance' })).toBeInTheDocument()
   })
 
   it('has exactly one h1, the form title, and the form comes before the brand panel in the DOM', () => {

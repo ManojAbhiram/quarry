@@ -5,6 +5,7 @@ import { LeadProvider } from './context/LeadContext'
 import { OrgProvider } from './context/OrgContext'
 import { ThemeProvider } from './context/ThemeContext'
 import Login from './pages/Login'
+import Product from './pages/Product'
 import Signup from './pages/Signup'
 import ForgotPassword from './pages/ForgotPassword'
 import ResetPassword from './pages/ResetPassword'
@@ -48,6 +49,7 @@ function AppRoutes() {
     // A crash in one page shows an error with "Try again", and navigating away clears it.
     <ErrorBoundary resetKey={pathname}>
       <Routes>
+        <Route path="/" element={user ? <Navigate to="/lead-requests" replace /> : <Product />} />
         <Route path="/login" element={user ? <Navigate to="/lead-requests" replace /> : <Login />} />
         <Route path="/register" element={user ? <Navigate to="/lead-requests" replace /> : <Signup />} />
         <Route path="/forgot-password" element={user ? <Navigate to="/lead-requests" replace /> : <ForgotPassword />} />
@@ -59,14 +61,12 @@ function AppRoutes() {
         <Route path="/invite" element={<AcceptInvite />} />
 
         <Route
-          path="/"
           element={
             <ProtectedRoute>
               <Layout />
             </ProtectedRoute>
           }
         >
-          <Route index element={<Navigate to="/lead-requests" replace />} />
           <Route path="lead-requests" element={<LeadRequests />} />
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="new-request" element={<CreateLeadRequest />} />

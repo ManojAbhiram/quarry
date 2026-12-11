@@ -8,6 +8,7 @@
   src/config/palettes.js). Text and status colours are chosen to pass WCAG AA on their own surface.
 */
 :root {
+  color-scheme: light;
   --c-app: 246 248 250;
   --c-surface: 255 255 255;
   --c-head: 241 244 247;
@@ -23,6 +24,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --c-app: 13 22 38;
   --c-surface: 20 32 54;
   --c-head: 16 28 49;
