@@ -35,8 +35,8 @@ jobs:
           printf '%s\n' 'SECRET_KEY=quarry-build-smoke-temporary-signing-key' > .env.production
           docker compose --project-name quarry-smoke build
           docker compose --project-name quarry-smoke up --detach --wait --wait-timeout 120 --no-build
-          curl --fail --silent --show-error http://127.0.0.1:8080/api/ready
-          curl --fail --silent --show-error http://127.0.0.1:8080/ > /dev/null
+          curl --fail --silent --show-error --retry 5 --retry-all-errors http://127.0.0.1:8080/api/ready
+          curl --fail --silent --show-error --retry 5 --retry-all-errors http://127.0.0.1:8080/ > /dev/null
           for service in api web; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
             docker tag "quarry-smoke-$service" "$image:$COMMIT"

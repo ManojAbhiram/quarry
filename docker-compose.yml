@@ -7,6 +7,7 @@ services:
       context: ./apps/api
       labels:
         org.opencontainers.image.revision: ${COMMIT:-local}
+        org.opencontainers.image.source: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-ManojAbhiram/quarry}
     env_file: .env.production
     environment:
       DATABASE_URL: sqlite+aiosqlite:////data/quarry.db
@@ -21,6 +22,7 @@ services:
       context: ./apps/web
       labels:
         org.opencontainers.image.revision: ${COMMIT:-local}
+        org.opencontainers.image.source: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-ManojAbhiram/quarry}
     depends_on:
       api:
         condition: service_healthy
