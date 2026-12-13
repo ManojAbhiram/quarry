@@ -107,18 +107,39 @@ async def origin(tmp_path, monkeypatch):
             app.routes.pop()
 
 
-async def signup(page, workspace, handle):
+async def signup(page, workspace, handle, website=None):
     await page.goto("/register")
     await expect(page.get_by_role("heading", name="Create your account")).to_be_visible()
     for name, value in (
         ("name", handle), ("email", f"{handle}@example.com"),
-        ("org_name", workspace), ("org_domain", f"{handle}.example.com"),
+        ("org_name", workspace), ("org_domain", website if website is not None else f"{handle}.example.com"),
         ("password", "test-passphrase-123"), ("confirm", "test-passphrase-123"),
     ):
         await page.locator(f'input[name="{name}"]').fill(value)
     await page.get_by_role("button", name="Create account").click()
     await page.get_by_role("button", name="Skip tour").click()
     await expect(page.get_by_role("dialog")).to_have_count(0)
+
+
+async def test_pilot_signup_website_is_optional_and_privacy_contact_is_public(origin, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "PRIVACY_CONTACT_EMAIL", "privacy@example.org")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        public = await browser.new_page(base_url=origin, viewport={"width": 390, "height": 844})
+        await public.goto("/privacy")
+        await expect(public.get_by_role("link", name="Contact Quarry about a privacy request")).to_have_attribute(
+            "href", "mailto:privacy@example.org",
+        )
+        await signup(public, "North Fixture", "pilot-north", website="")
+        await expect(public).to_have_url(re.compile(r"/lead-requests$"))
+        for handle in ("pilot-east", "pilot-west"):
+            page = await browser.new_page(base_url=origin)
+            await signup(page, handle, handle, website="shared.example.org")
+            await expect(page).to_have_url(re.compile(r"/lead-requests$"))
+            await page.close()
+        await browser.close()
 
 
 async def test_public_product_and_suggestion(origin, monkeypatch):
