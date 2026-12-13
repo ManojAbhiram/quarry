@@ -63,7 +63,7 @@ override, takes a SQLite snapshot, and verifies
 `https://quarry.run.place/api/ready`. The previous API and web images keep
 local `:rollback` tags. The preceding Compose file and database snapshot are
 in `/opt/quarry/cd-rollback/`. A failed rollout is visible in the service log.
-The service never restores a database automatically.
+If the deployment fails after switching releases, the service stops the API and checks the migration ledger. When the ledger matches the previous release, it restores the previous Compose file and images. The database snapshot is available for a manual recovery if the schema changed. A failed release is blocked in `/var/lib/quarry-cd/failed` so the timer does not repeatedly activate it. After diagnosing the failure, ship a new commit or clear the marker to retry the same commit explicitly.
 
 The deployment measures the filesystem holding Docker's data. At **85% disk
 usage or higher**, it removes old Quarry CD image tags until usage falls

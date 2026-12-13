@@ -7,15 +7,17 @@ from app.db.models import TABLES
 _orgs = TABLES["organizations"]
 
 
-async def create_organization(name: str, domain: str) -> dict:
+async def create_organization(name: str, domain: str | None, *, website_hint: str = "") -> dict:
     """Insert a new organization and return the inserted doc."""
     now = datetime.utcnow()
     doc = {
         "name": name,
-        "domain": domain.lower().strip(),
+        "domain": domain.lower().strip() if domain else None,
         "created_at": now,
         "updated_at": now,
     }
+    if website_hint:
+        doc["website_hint"] = website_hint.lower().strip()
     doc["_id"] = await _orgs.insert(doc)
     logger.info("Created organization %s (domain=%s)", doc["_id"], domain)
     return doc

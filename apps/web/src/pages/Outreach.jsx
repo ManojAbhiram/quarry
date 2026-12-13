@@ -344,6 +344,17 @@ function SequencesPanel({ boxes }) {
                 {s.hold_reasons?.length > 0 && <ul className="mt-2 text-xs text-warn" aria-label="Sequence holds">
                   {s.hold_reasons.map((reason) => <li key={reason}>{holdReasons[reason] || reviewReasons[reason] || 'Contact needs review.'}</li>)}
                 </ul>}
+                {s.held_sends?.map((item) => (
+                  <div key={item.id} className="mt-3 rounded-lg border border-line p-3 text-sm">
+                    <p>{item.email} · {new Date(item.attempted_at).toLocaleString()}</p>
+                    <p className="break-all text-xs text-muted">{item.message_id}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => act(() => outreachApi.resolveSend(item.id, 'sent', item.attempted_at), 'Recorded as sent and stopped follow-ups.')}>Record as sent and stop</Button>
+                      <Button size="sm" variant="secondary" onClick={() => act(() => outreachApi.resolveSend(item.id, 'retry', item.attempted_at), 'Retry scheduled.')}>Confirm unsent and retry</Button>
+                      <Button size="sm" variant="secondary" onClick={() => act(() => outreachApi.resolveSend(item.id, 'stop', item.attempted_at), 'Enrollment stopped.')}>Stop enrollment</Button>
+                    </div>
+                  </div>
+                ))}
                 {shown === s._id && <Stats id={s._id} />}
               </li>
             ))}

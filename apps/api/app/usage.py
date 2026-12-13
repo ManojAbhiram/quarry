@@ -191,10 +191,15 @@ def _monthly_limits() -> dict[str, int]:
     return {"serper": settings.MAX_MONTHLY_SEARCH_CALLS_PER_USER, "llm": settings.MAX_MONTHLY_LLM_CALLS_PER_USER}
 
 
-def _meter(data: dict, provider: str, field: str, amount: int) -> dict:
+def _meter(data: dict, provider: str, field: str, amount: int, model: str | None = None) -> dict:
     providers = dict(data.get("providers") or {})
     totals = dict(providers.get(provider) or {})
     totals[field] = totals.get(field, 0) + amount
+    if model:
+        models = dict(totals.get("models") or {})
+        counts = dict(models.get(model) or {})
+        counts[field] = counts.get(field, 0) + amount
+        totals["models"] = {**models, model: counts}
     stages = dict(totals.get("stages") or {})
     name = _stage.get()
     breakdown = dict(stages.get(name) or {})
@@ -210,7 +215,8 @@ def _apply_attempts(row: UsageEvent, data: dict, attempts: dict) -> None:
                 "estimated": False, "cost_is_estimate": True}
 
 
-async def reserve(kind: str, *, provider: str | None = None, estimated_input_tokens: int = 0) -> None:
+async def reserve(kind: str, *, provider: str | None = None, model: str | None = None,
+                  estimated_input_tokens: int = 0) -> None:
     """Durably reserve one attempt before a transport call. SQLite serializes competing reservations."""
     tracker = _tracker.get()
     if tracker is None:
@@ -246,13 +252,14 @@ async def reserve(kind: str, *, provider: str | None = None, estimated_input_tok
         attempts[kind] = attempts.get(kind, 0) + 1
         measured = _meter(
             {**data, "started_at": tracker.started_at, "estimated_input_tokens": estimated_tokens},
-            provider or kind, "attempted", 1,
+            provider or kind, "attempted", 1, model,
         )
         _apply_attempts(row, measured, attempts)
     tracker.event_id = row.id
 
 
-async def _record(kind: str, measurements: dict[str, int], *, provider: str | None = None) -> None:
+async def _record(kind: str, measurements: dict[str, int], *, provider: str | None = None,
+                  model: str | None = None) -> None:
     tracker = _tracker.get()
     if tracker is None or tracker.event_id is None:
         return
@@ -262,20 +269,20 @@ async def _record(kind: str, measurements: dict[str, int], *, provider: str | No
             if row is not None:
                 data = row.data or {}
                 for name, value in measurements.items():
-                    data = _meter(data, provider or kind, name, value)
+                    data = _meter(data, provider or kind, name, value, model)
                 row.data = data
     except Exception:  # noqa: BLE001 - accounting after provider success must not turn a result into a retry
         logger.warning("Could not update provider usage for request %s", tracker.request_id)
 
 
-async def record_success(kind: str, *, provider: str | None = None, input_tokens: int | None = None,
+async def record_success(kind: str, *, provider: str | None = None, model: str | None = None, input_tokens: int | None = None,
                          output_tokens: int | None = None) -> None:
     values = {"succeeded": 1}
     if isinstance(input_tokens, int) and input_tokens >= 0:
         values["input_tokens"] = input_tokens
     if isinstance(output_tokens, int) and output_tokens >= 0:
         values["output_tokens"] = output_tokens
-    await _record(kind, values, provider=provider)
+    await _record(kind, values, provider=provider, model=model)
 
 
 async def record_cache_hit() -> None:

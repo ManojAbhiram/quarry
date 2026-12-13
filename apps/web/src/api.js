@@ -304,6 +304,7 @@ export const api = {
   runRetention: (dryRun = false) => request('POST', `/compliance/retention/run?dry_run=${dryRun}`),
   // Public opt-out (no sign-in): the token comes from the link in the email footer.
   getOptOut: (token) => publicRequest('GET', `/public/opt-out?token=${encodeURIComponent(token)}`),
+  getPrivacyContact: () => publicRequest('GET', '/public/privacy-contact'),
   confirmOptOut: (token) => publicRequest('POST', '/public/opt-out', { token }),
   exportLeadsCsv: (source, id) => requestDownload(`/integrations/export/${source}/${encodeURIComponent(id)}.csv`, `quarry_${source}_${id}.csv`),
 }

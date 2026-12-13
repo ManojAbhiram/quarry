@@ -351,6 +351,24 @@ async def test_background_wrapper_marks_request_failed_on_crash(request_row, mon
 
 # ── job handlers ─────────────────────────────────────────────────────────────
 
+async def test_discovery_resume_reuses_paid_query_batch(request_row, monkeypatch):
+    calls = []
+
+    async def generate(payload):
+        calls.append(payload)
+        return ["initial query" if not payload.get("_extra_queries_round") else "additional query"]
+
+    monkeypatch.setattr(svc, "generate_sales_queries", generate)
+    payload = {"user_id": "u1"}
+    additional = {**payload, "_extra_queries_round": 1}
+    assert await svc._generate_and_store_queries(request_row, payload) == ["initial query"]
+    assert await svc._generate_and_store_queries(request_row, additional) == ["additional query"]
+    assert await svc._generate_and_store_queries(request_row, payload) == ["initial query"]
+    assert await svc._generate_and_store_queries(request_row, additional) == ["additional query"]
+    assert len(calls) == 2
+    assert (await _status(request_row))["queries"] == ["initial query", "additional query"]
+
+
 async def test_pipeline_job_handler_runs_and_fails_permanently_on_failed_request(request_row, monkeypatch):
     async def key(uid):
         return "serper-key"
@@ -367,6 +385,10 @@ async def test_pipeline_job_handler_runs_and_fails_permanently_on_failed_request
         {"request_id": request_row, "pipeline_payload": {}, "product_desc": "", "user_id": "u1"}
     )
     assert result["request_status"] == "Completed" and calls == [(request_row, "u1", "serper-key")]
+
+    resumed = await pipeline_jobs.handle_pipeline_run({"request_id": request_row, "user_id": "u1"})
+    assert resumed == result and len(calls) == 1
+    await svc.update_request_status(request_row, "Pending")
 
     async def fake_fail(rid, payload, uid, k=None):
         await svc.update_request_status(rid, "Failed", failure_reason="no results")
@@ -415,22 +437,22 @@ async def test_pending_pipeline_request_ids_excluded_from_orphan_sweep(request_r
     assert await fail_orphaned_requests() == 1
 
 
-async def test_launch_falls_back_to_background_tasks_if_enqueue_fails(db, monkeypatch):
-    from fastapi import BackgroundTasks
+async def test_launch_reports_queue_failure_and_clears_pending_status(request_row, monkeypatch):
+    from fastapi import HTTPException
 
     from app.api import request_intake
+    from app.db.requests import admit_pipeline_run
 
     async def broken(*a, **k):
         raise RuntimeError("db locked")
 
     monkeypatch.setattr(request_intake.jobs, "enqueue", broken)
-    bt = BackgroundTasks()
-
-    async def fallback_fn(x):
-        return x
-
-    await request_intake._launch_durable(bt, "u1", "r1", "pipeline.run", {}, fallback=(fallback_fn, 1), estimate={})
-    assert len(bt.tasks) == 1
+    with pytest.raises(HTTPException) as error:
+        await request_intake._launch_durable("u1", request_row, "pipeline.run", {}, estimate={})
+    assert error.value.status_code == 503
+    assert (await _status(request_row))["status"] == "Failed"
+    assert await admit_pipeline_run({"title": "Retry"}, "u1", request_row, 1) == request_row
+    assert (await _status(request_row))["status"] == "Pending"
 
 
 async def test_retry_lead_enrichment_clears_failure_marker(request_row, monkeypatch):

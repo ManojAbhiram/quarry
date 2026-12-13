@@ -362,6 +362,17 @@ async def test_concurrent_ticks_claim_once_and_uncertain_delivery_stays_on_hold(
     enrollment = (await TABLES['outreach_enrollments'].find())[0]
     assert enrollment['send_claim']['state'] == 'uncertain'
     assert enrollment['send_claim']['message_id'] == smtp.sent[0]['Message-ID']
+    sequences = (await api.get('/api/outreach/sequences', headers=h)).json()['sequences']
+    held = sequences[0]['held_sends'][0]
+    assert held['message_id'] == smtp.sent[0]['Message-ID']
+    path = f"/api/outreach/enrollments/{held['id']}/resolve-send"
+    action = {'action': 'sent', 'attempted_at': held['attempted_at']}
+    stranger, _ = await signup('held-send-stranger@example.com')
+    assert (await api.post(path, headers=stranger, json=action)).status_code == 404
+    assert (await api.post(path, headers=h, json=action)).status_code == 204
+    assert (await api.post(path, headers=h, json=action)).status_code == 422
+    assert (await TABLES['outreach_enrollments'].get(_id=held['id']))['status'] == 'stopped'
+    assert await TABLES['outreach_messages'].get(message_id=held['message_id'], direction='out')
 
 
 async def test_follow_up_waits_for_healthy_inbound_poll_and_reply_stops_it(api, signup, make_sequence, smtp, imap):

@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import BrandLogo from '../components/BrandLogo'
+import { api } from '../api'
 
 const REGIONS = [
   ['EU / EEA', 'GDPR. You need a lawful basis (usually legitimate interest), must identify the source of the data, and must honour objection and erasure requests.'],
@@ -11,6 +13,14 @@ const REGIONS = [
 
 /** Public privacy notice. Reachable without signing in, because people named in leads may never have an account. */
 export default function Privacy() {
+  const [contact, setContact] = useState(null)
+  useEffect(() => {
+    let current = true
+    api.getPrivacyContact().then(({ email }) => {
+      if (current) setContact(email)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [])
   return (
     <div className="min-h-screen bg-app font-sans text-ink">
       <header className="border-b border-line bg-surface/80 px-4 py-3 backdrop-blur-xl sm:px-6">
@@ -29,7 +39,7 @@ export default function Privacy() {
           </section>
           <section aria-labelledby="p-why">
             <h2 id="p-why" className="mb-2 text-lg font-bold">Why, and on what basis</h2>
-            <p>The data is used by our customers for business-to-business outreach to people in a relevant professional role. Where the law requires a lawful basis, that basis is legitimate interest, balanced against your rights. We verify email addresses to reduce bounces and label each as Verified, Likely, Risky or Invalid.</p>
+            <p>Customers use this data for business-to-business research and outreach. Before using personal data, customers must identify the legal basis that applies to their use and follow the relevant marketing rules. Quarry labels email addresses Verified, Likely, Risky or Invalid.</p>
           </section>
           <section aria-labelledby="p-keep">
             <h2 id="p-keep" className="mb-2 text-lg font-bold">How long we keep it</h2>
@@ -40,8 +50,9 @@ export default function Privacy() {
             <ul className="list-disc space-y-1 pl-5">
               <li>Every message sent with Quarry carries a link to opt out. Following it adds your address to that customer&rsquo;s suppression list, so you are not contacted or exported again.</li>
               <li>You can ask the customer who contacted you to erase your data. Customers have a tool that removes a person&rsquo;s records across Quarry by email address and keeps an audit record that holds no copy of the address.</li>
-              <li>You can object to processing or ask what is held about you by contacting the customer or the operator of this Quarry service.</li>
+              <li>You can object to processing or ask what is held about you by contacting the customer who used your information. {contact && <a className="underline" href={`mailto:${contact}`}>Contact Quarry about a privacy request</a>}</li>
             </ul>
+            <p className="mt-3">A customer may also hold copies in downloaded files or a connected CRM. Contact that customer to make a request about those copies.</p>
           </section>
           <section aria-labelledby="p-regions">
             <h2 id="p-regions" className="mb-2 text-lg font-bold">Regional rules</h2>

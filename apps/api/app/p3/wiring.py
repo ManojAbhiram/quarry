@@ -89,6 +89,12 @@ async def _research() -> None:
     await _tick("searches.run", _searches)
 
 
+async def _retention() -> None:
+    from app.compliance.retention import purge_stale_leads
+
+    await purge_stale_leads()
+
+
 async def _periodic(kind: str, interval: float, run) -> None:
     while True:
         started = time.monotonic()
@@ -103,6 +109,7 @@ async def _loop() -> None:
         ticks.create_task(_periodic("webhooks.deliver", interval, _deliver), name="p3-delivery")
         ticks.create_task(_periodic("outreach.poll_replies", 300, _poll), name="p3-inbound")
         ticks.create_task(_periodic("watch", 6 * 3600, _research), name="p3-watch")
+        ticks.create_task(_periodic("retention", 24 * 3600, _retention), name="retention")
 
 
 def start_background() -> None:

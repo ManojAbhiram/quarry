@@ -30,8 +30,8 @@ def current_release():
     commit = github("/git/ref/heads/main")["object"]["sha"]
     if not SHA.fullmatch(commit):
         raise ValueError("Unexpected main commit SHA")
-    marker = STATE / "deployed"
-    if marker.exists() and marker.read_text().strip() == commit:
+    if any(marker.exists() and marker.read_text().strip() == commit
+           for marker in (STATE / "deployed", STATE / "failed")):
         return None
     runs = github("/actions/workflows/cd.yml/runs?branch=main&event=workflow_run&status=success&per_page=10")
     for run in runs["workflow_runs"]:
@@ -75,7 +75,11 @@ def main():
         bundle.joinpath("release").write_text("\n".join((commit, *refs)) + "\n")
         if github("/git/ref/heads/main")["object"]["sha"] != commit:
             return
-        subprocess.run(["bash", str(bundle / "rollout.sh"), temp], check=True)
+        result = subprocess.run(["bash", str(bundle / "rollout.sh"), temp], check=False)
+        if result.returncode == 42:
+            bundle.joinpath("failed").write_text(commit + "\n")
+            bundle.joinpath("failed").replace(STATE / "failed")
+        result.check_returncode()
         bundle.joinpath("deployed").write_text(commit + "\n")
         bundle.joinpath("deployed").replace(STATE / "deployed")
 

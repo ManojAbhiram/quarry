@@ -49,6 +49,8 @@ async def handle_pipeline_run(payload: dict) -> dict:
     from app.services.leads import run_pipeline_background
 
     request_id, user_id = payload["request_id"], payload["user_id"]
+    if (await get_request_by_id(request_id, user_id) or {}).get("status") == "Completed":
+        return await _check_outcome(request_id, user_id)
     key = await _prepare(request_id, user_id)
     pipeline_payload = dict(payload.get("pipeline_payload") or {})
     product_desc = payload.get("product_desc") or ""
@@ -63,6 +65,8 @@ async def handle_pipeline_direct(payload: dict) -> dict:
     from app.services.leads import run_direct_companies_background
 
     request_id, user_id = payload["request_id"], payload["user_id"]
+    if (await get_request_by_id(request_id, user_id) or {}).get("status") == "Completed":
+        return await _check_outcome(request_id, user_id)
     key = await _prepare(request_id, user_id)
     await run_direct_companies_background(
         request_id, payload.get("companies") or [], payload.get("target_roles") or [], user_id, key

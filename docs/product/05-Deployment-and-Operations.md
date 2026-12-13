@@ -142,7 +142,7 @@ Research ceilings can be configured with `MAX_LEADS_TO_PROCESS`, `MAX_SEARCH_CAL
 | Poll mailboxes for replies and bounces | Every 5 minutes | `outreach.poll_replies` |
 | Deliver and retry webhooks | Every minute | `webhooks.deliver` |
 | Signal scan, saved-search alerts | Every 6 hours | `signals.scan`, `searches.run` |
-| Retention purge | Run daily | `python -m app.compliance.retention [--days 30] [--dry-run]` or `POST /api/compliance/retention/run`; schedule it with host cron |
+| Retention purge | At scheduler startup and every 24 hours | Use `python -m app.compliance.retention [--days 30] [--dry-run]` for operator runs or schedule it separately if the application scheduler is disabled |
 | Expired session cleanup | At startup | `connect_db()` |
 
 Set `P3_SCHEDULER=false` to stop the periodic loop (for example during maintenance).

@@ -1,4 +1,4 @@
-import { lazy } from 'react'
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { LeadProvider } from './context/LeadContext'
@@ -10,9 +10,6 @@ import Signup from './pages/Signup'
 import ForgotPassword from './pages/ForgotPassword'
 import ResetPassword from './pages/ResetPassword'
 import GoogleCallback from './pages/GoogleCallback'
-import LeadRequests from './pages/LeadRequests'
-import Layout from './components/Layout'
-import UiLab from './pages/UiLab'
 import Privacy from './pages/Privacy'
 import OptOut from './pages/OptOut'
 import HubspotCallback from './pages/HubspotCallback'
@@ -20,6 +17,8 @@ import AcceptInvite from './pages/AcceptInvite'
 import { BootScreen, ErrorBoundary, NotFound, ToastProvider } from './components/kit'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Layout = lazy(() => import('./components/Layout'))
+const LeadRequests = lazy(() => import('./pages/LeadRequests'))
 const CreateLeadRequest = lazy(() => import('./pages/CreateLeadRequest'))
 const NewRequest = lazy(() => import('./pages/NewRequest'))
 const DirectCompanies = lazy(() => import('./pages/DirectCompanies'))
@@ -32,6 +31,7 @@ const Integrations = lazy(() => import('./pages/Integrations'))
 const CrmIntegrations = lazy(() => import('./pages/CrmIntegrations'))
 const Watch = lazy(() => import('./pages/Watch'))
 const TeamSettings = lazy(() => import('./pages/TeamSettings'))
+const UiLab = import.meta.env.DEV ? lazy(() => import('./pages/UiLab')) : null
 
 function ProtectedRoute({ children }) {
   const { user } = useAuth()
@@ -54,7 +54,7 @@ function AppRoutes() {
         <Route path="/register" element={user ? <Navigate to="/lead-requests" replace /> : <Signup />} />
         <Route path="/forgot-password" element={user ? <Navigate to="/lead-requests" replace /> : <ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
-        {import.meta.env.DEV && <Route path="/ui-lab" element={<UiLab />} />}
+        {UiLab && <Route path="/ui-lab" element={<UiLab />} />}
         <Route path="/privacy" element={<Privacy />} />
         <Route path="/opt-out" element={<OptOut />} />
         <Route path="/auth/google/callback" element={<GoogleCallback />} />
@@ -99,7 +99,9 @@ export default function App() {
           <AuthProvider>
             <OrgProvider>
               <LeadProvider>
-                <AppRoutes />
+                <Suspense fallback={<BootScreen />}>
+                  <AppRoutes />
+                </Suspense>
               </LeadProvider>
             </OrgProvider>
           </AuthProvider>

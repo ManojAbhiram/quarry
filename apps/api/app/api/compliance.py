@@ -124,6 +124,13 @@ class OptOutIn(BaseModel):
     token: str = Field(min_length=10, max_length=2000)
 
 
+@public_router.get("/privacy-contact")
+async def privacy_contact():
+    from app.core.config import settings
+
+    return {"email": settings.PRIVACY_CONTACT_EMAIL.strip() or None}
+
+
 def _mask(email: str) -> str:
     return audit.mask_email(email)
 

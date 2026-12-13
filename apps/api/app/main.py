@@ -16,6 +16,7 @@ from app.api import organizations
 from app.api import product_suggestions
 from app.api import jobs as jobs_router
 from app import jobs
+from app.usage import BudgetExceeded
 from app.services import pipeline_jobs
 from app.crm import jobs as crm_jobs
 from app.api import verification as verification_router
@@ -62,6 +63,11 @@ from app.services.connections import ConnectionRequired  # noqa: E402
 @app.exception_handler(ConnectionRequired)
 async def missing_ai_connection(request: Request, exc: ConnectionRequired):
     return JSONResponse(status_code=409, content={'detail': str(exc)})
+
+
+@app.exception_handler(BudgetExceeded)
+async def provider_budget_exceeded(request: Request, exc: BudgetExceeded):
+    return JSONResponse(status_code=429, content={'detail': str(exc)})
 
 
 @app.exception_handler(RequestValidationError)

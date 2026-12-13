@@ -9,6 +9,7 @@ from hashlib import sha256
 
 from sqlalchemy import func, select
 
+from app.compliance import audit
 from app.core.logger import logger
 from app.core.security_crypto import decrypt_secret, encrypt_secret
 from app.db import engine as _engine
@@ -28,6 +29,7 @@ _msgs = TABLES["outreach_messages"]
 MAX_STEPS = 8
 MAX_ATTEMPTS = 3
 ACTIVE = "active"
+SEND_CLAIM_TIMEOUT = timedelta(minutes=10)
 TERMINAL = {"replied", "bounced", "unsubscribed", "completed", "suppressed", "failed"}
 INBOUND_REASONS = {
     'imap_not_configured': 'Connect IMAP to enable follow-ups.',
@@ -566,6 +568,45 @@ async def _send_step(box: dict, seq: dict, enr: dict, now: datetime) -> str:
     if hard_bounce:
         await check_auto_pause(box['_id'])
     return 'failed' if error else 'sent'
+
+
+def held_send(enrollment: dict, now: datetime) -> dict | None:
+    claim = enrollment.get('send_claim') or {}
+    if claim.get('state') == 'uncertain':
+        return claim
+    if claim.get('state') == 'pending' and claim['attempted_at'] <= now - SEND_CLAIM_TIMEOUT:
+        return claim
+    return None
+
+
+async def resolve_held_send(owner_id: str, enrollment_id: str, action: str, attempted_at: datetime) -> None:
+    now = datetime.utcnow()
+    async with _engine.session() as session, session.begin():
+        enrollment = await _enr.get(_id=enrollment_id, user_id=owner_id, session=session)
+        if not enrollment:
+            raise LookupError('Enrollment not found')
+        claim = held_send(enrollment, now)
+        if not claim or claim['attempted_at'] != attempted_at or enrollment['status'] != ACTIVE:
+            raise OutreachError('This send changed. Reload the sequence and review it again.')
+        fields = {'send_claim': None, 'hold_reason': None, 'last_error': None, 'next_send_at': None}
+        if action == 'stop':
+            fields.update(status='stopped', stopped_at=now)
+        elif action == 'retry':
+            fields.update(next_send_at=now)
+        else:
+            sequence = await _seqs.get(_id=enrollment['sequence_id'], user_id=owner_id, session=session)
+            if not sequence:
+                raise LookupError('Sequence not found')
+            await _msgs.insert({
+                'enrollment_id': enrollment_id, 'mailbox_id': claim['mailbox_id'], 'user_id': owner_id,
+                'message_id': claim['message_id'], 'step': claim['step'], 'direction': 'out',
+                'created_at': claim['attempted_at'],
+            }, session=session)
+            fields.update(step_index=claim['step'] + 1, last_sent_at=claim['attempted_at'],
+                          last_message_id=claim['message_id'], attempts=0, status='stopped', stopped_at=now)
+        await _enr.update(enrollment_id, fields, session=session)
+        await audit.record(owner_id, 'outreach_send_resolved', session=session, resolution=action,
+                           sequence_id=enrollment['sequence_id'], step=claim['step'])
 
 
 # ------------------------------------------------------------------ control + stats

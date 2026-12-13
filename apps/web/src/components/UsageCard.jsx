@@ -54,6 +54,28 @@ export default function UsageCard({ className, dashboard = false }) {
           <p className="text-xs text-muted">
             {count(data.search_calls)} searches and {count(data.llm_calls)} model calls so far, {count(data.samples)} sample {data.samples === 1 ? 'run' : 'runs'}. Spend is an estimate at about {unitUsd(data.unit_prices.search_call_usd)} per search and {unitUsd(data.unit_prices.llm_call_usd)} per model call.
           </p>
+          {!!data.recent?.length && !dashboard && (
+            <div>
+              <h3 className="text-sm font-semibold">Recent provider usage</h3>
+              <ul className="mt-2 space-y-2 text-sm text-muted">
+                {data.recent.map((entry, index) => (
+                  <li key={`${entry.created_at}-${index}`}>
+                    <span>{new Date(entry.created_at).toLocaleString()} · {unitUsd(entry.cost_usd)} estimated</span>
+                    <ul>
+                      {Object.entries(entry.providers || {}).map(([provider, totals]) => (
+                        <li key={provider}>
+                          {provider} · {count(totals.attempted)} attempts
+                          {Object.entries(totals.models || {}).map(([model, usage]) => (
+                            <div className="ml-3 break-all" key={model}>{model} · {count(usage.attempted)} attempts</div>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
     </section>

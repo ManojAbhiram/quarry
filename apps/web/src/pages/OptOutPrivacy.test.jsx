@@ -3,7 +3,10 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 
-vi.mock('../api', () => ({ api: { getOptOut: vi.fn(), confirmOptOut: vi.fn() } }))
+vi.mock('../api', () => ({ api: {
+  getPrivacyContact: vi.fn().mockResolvedValue({ email: 'privacy@example.org' }),
+  getOptOut: vi.fn(), confirmOptOut: vi.fn(),
+} }))
 
 import { api } from '../api'
 import OptOut from './OptOut'

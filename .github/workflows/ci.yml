@@ -24,22 +24,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: |
-            apps/api/requirements.txt
-            apps/api/requirements-dev.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt
+        run: |
+          python -m pip install uv==0.12.13
+          uv sync --locked
       - name: Lint (ruff)
-        run: ruff check .
+        run: uv run --locked ruff check .
       - name: Tests (pytest)
         # tests/conftest.py seeds throwaway SECRET_KEY / SERPER_API_KEY values; no real credentials are used and
         # every external call (LLM, Serper, scraping) is mocked.
-        run: python -m pytest -q
+        run: uv run --locked python -m pytest -q
+      - name: Export locked audit inputs
+        run: uv export --locked --no-emit-project --format requirements-txt --output-file locked-audit.txt
       - name: Audit Python dependencies
         uses: pypa/gh-action-pip-audit@v1.1.0
         with:
-          inputs: apps/api/requirements.txt apps/api/requirements-dev.txt
+          inputs: apps/api/locked-audit.txt
 
   web:
     name: Web (lint + vitest + build)
@@ -67,20 +67,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: |
-            apps/api/requirements.txt
-            apps/api/requirements-dev.txt
       - name: Install browser test dependencies
         working-directory: apps/api
         run: |
-          python -m pip install -r requirements.txt -r requirements-dev.txt
-          python -m playwright install --with-deps chromium
+          python -m pip install uv==0.12.13
+          uv sync --locked
+          uv run --locked python -m playwright install --with-deps chromium
       - name: Browser smoke tests
         working-directory: apps/api
         env:
           QUARRY_BROWSER_SMOKE: "1"
-        run: python -m pytest -q tests/browser
+        run: uv run --locked python -m pytest -q tests/browser
 
   secrets:
     name: Release tooling and secret scanning

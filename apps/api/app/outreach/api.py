@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import functools
 import html
-from datetime import datetime
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Response
 from fastapi.responses import HTMLResponse
@@ -189,12 +189,34 @@ async def list_sequences(user: dict = Depends(get_current_user)):
     seqs = await _seqs.find(_seqs.model.user_id == _uid(user), order_by=_seqs.model.id)
     rows = await _enr.find(_enr.model.user_id == _uid(user), _enr.model.status.in_((service.ACTIVE, 'needs_review')))
     holds: dict[str, set] = {}
+    held_sends: dict[str, list] = {}
+    now = datetime.utcnow()
     for row in rows:
         claim = row.get('send_claim') or {}
         reason = 'smtp_outcome_unknown' if claim.get('state') in ('pending', 'uncertain') else row.get('hold_reason')
         if reason:
             holds.setdefault(row['sequence_id'], set()).add(reason)
-    return {'sequences': [_ser(s) | {'hold_reasons': sorted(holds.get(s['_id'], ()))} for s in seqs]}
+        if row['status'] == service.ACTIVE and (held := service.held_send(row, now)):
+            held_sends.setdefault(row['sequence_id'], []).append(_ser({
+                'id': row['_id'], 'email': row['email'], 'message_id': held['message_id'],
+                'attempted_at': held['attempted_at'],
+            }))
+    return {'sequences': [_ser(s) | {'hold_reasons': sorted(holds.get(s['_id'], ())),
+                                    'held_sends': held_sends.get(s['_id'], [])} for s in seqs]}
+
+
+class HeldSendResolution(BaseModel):
+    action: Literal['sent', 'retry', 'stop']
+    attempted_at: datetime
+
+
+@router.post('/enrollments/{enrollment_id}/resolve-send', status_code=204)
+@_wrap
+async def resolve_send(enrollment_id: str, body: HeldSendResolution, user: dict = Depends(get_current_user)):
+    attempted_at = body.attempted_at
+    if attempted_at.tzinfo:
+        attempted_at = attempted_at.astimezone(timezone.utc).replace(tzinfo=None)
+    await service.resolve_held_send(_uid(user), enrollment_id, body.action, attempted_at)
 
 
 @router.post("/sequences", status_code=201)

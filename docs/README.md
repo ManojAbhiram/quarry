@@ -6,6 +6,8 @@ Last reviewed 9 December 2026. Hosted deployment and live-provider acceptance ar
 
 ## Getting started
 
+- [Hosted pilot acceptance](pilot-acceptance.md) records the required live-service, quality, privacy, recovery, and accessibility checks.
+
 - [Customer Guide](product/09-Product-Guide.md): account setup, research, lead review, lists, outreach, and integrations.
 - [Personal API Connections](user-api-connections.md): search credentials, AI provider setup, model selection, and the account introduction.
 - [Production runbook](production.md) covers release commands, VM access, DNS, credentials, and database checks.

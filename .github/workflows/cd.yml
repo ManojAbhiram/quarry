@@ -31,11 +31,14 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io >/dev/null' EXIT
+          trap 'docker compose --project-name quarry-smoke down --volumes; docker logout ghcr.io >/dev/null' EXIT
+          printf '%s\n' 'SECRET_KEY=quarry-build-smoke-temporary-signing-key' > .env.production
+          docker compose --project-name quarry-smoke build
+          docker compose --project-name quarry-smoke up --detach --wait --wait-timeout 120 --no-build
+          curl --fail --silent --show-error http://127.0.0.1:8080/api/ready
+          curl --fail --silent --show-error http://127.0.0.1:8080/ > /dev/null
           for service in api web; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
-            docker buildx build --platform linux/amd64 --push \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.revision=$COMMIT" \
-              --tag "$image:$COMMIT" "apps/$service"
+            docker tag "quarry-smoke-$service" "$image:$COMMIT"
+            docker push "$image:$COMMIT"
           done

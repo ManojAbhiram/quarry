@@ -39,7 +39,10 @@ async def admit_pipeline_run(doc: dict, user_id: str, draft_id: str | None, limi
         draft = await session.get(Request, draft_id) if draft_id else None
         if draft_id and (draft is None or draft.user_id != user_id):
             raise RunAdmissionError(404, "Draft request not found")
-        if draft and draft.status != "Draft":
+        retryable = draft and draft.status == "Failed" and (
+            ((draft.data or {}).get("result_summary") or {}).get("reason_codes") == ["queue_unavailable"]
+        )
+        if draft and draft.status != "Draft" and not retryable:
             raise RunAdmissionError(409, "This request has already been launched.")
         count = await session.scalar(select(func.count()).select_from(active_run_ids))
         if count >= limit:
@@ -49,7 +52,7 @@ async def admit_pipeline_run(doc: dict, user_id: str, draft_id: str | None, limi
         if draft:
             draft.status = "Pending"
             draft.updated_at = updated_at
-            draft.data = {**(draft.data or {}), **doc}
+            draft.data = {**(draft.data or {}), **doc, "failure_reason": None, "result_summary": None}
             return draft.id
         request_id = str(uuid.uuid4())
         session.add(Request(
@@ -146,7 +149,10 @@ async def mark_pending_failed(
             }}
 
 
-async def fail_unqueued_run(request_id: str, user_id: str) -> None:
+async def fail_unqueued_run(
+    request_id: str, user_id: str, *, reason: str = "The run could not be started. Create a new request to retry.",
+    reason_code: str | None = None,
+) -> None:
     async with _engine.session() as session, session.begin():
         job = await session.scalar(select(Job.id).where(
             Job.owner_id == user_id,
@@ -154,7 +160,7 @@ async def fail_unqueued_run(request_id: str, user_id: str) -> None:
             Job.data["payload"]["request_id"].as_string() == request_id,
         ).limit(1))
         if job is None:
-            await mark_pending_failed(session, request_id, "The run could not be started. Create a new request to retry.")
+            await mark_pending_failed(session, request_id, reason, reason_code=reason_code)
 
 
 async def insert_complete_lead_request(request_data: dict, user_id: str) -> str:
@@ -173,8 +179,17 @@ async def insert_complete_lead_request(request_data: dict, user_id: str) -> str:
     return str(req_id)
 
 
-async def add_queries_to_lead_request(request_id: str, queries: list[str]) -> None:
-    await _reqs.modify(str(request_id), lambda doc: {"queries": [*(doc.get("queries") or []), *queries]})
+async def add_queries_to_lead_request(request_id: str, queries: list[str], *, batch: str | None = None) -> None:
+    def update(doc: dict) -> dict:
+        batches = doc.get("query_batches") or {}
+        if batch is not None and batch in batches:
+            return {}
+        fields = {"queries": [*(doc.get("queries") or []), *queries]}
+        if batch is not None:
+            fields["query_batches"] = {**batches, batch: queries}
+        return fields
+
+    await _reqs.modify(str(request_id), update)
 
 
 async def delete_user_requests(user_id) -> None:

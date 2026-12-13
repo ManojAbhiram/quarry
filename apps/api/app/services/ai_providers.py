@@ -311,7 +311,8 @@ async def generate(provider, key, model, system, prompt, max_tokens, temperature
             if model == 'anthropic/claude-haiku-5.5':
                 # Optional reasoning can exhaust this model's completion budget before it finishes the response.
                 body['reasoning'] = {'effort': 'none'}
-    await usage.reserve('llm', provider=provider, estimated_input_tokens=len(system.encode()) + len(prompt.encode()))
+    await usage.reserve('llm', provider=provider, model=model,
+                        estimated_input_tokens=len(system.encode()) + len(prompt.encode()))
     remaining = usage.remaining_seconds()
     started = time.monotonic()
     try:
@@ -323,7 +324,7 @@ async def generate(provider, key, model, system, prompt, max_tokens, temperature
     except TimeoutError:
         raise usage.BudgetExceeded('The research time limit was reached.') from None
     input_tokens, output_tokens = _reported_tokens(provider, data)
-    await usage.record_success('llm', provider=provider, input_tokens=input_tokens, output_tokens=output_tokens)
+    await usage.record_success('llm', provider=provider, model=model, input_tokens=input_tokens, output_tokens=output_tokens)
     logger.debug(
         'AI transport succeeded provider=%s request_id=%s duration_ms=%d attempts=1 input_tokens=%s output_tokens=%s',
         provider, usage.current_request_id(), round((time.monotonic() - started) * 1000), input_tokens, output_tokens,

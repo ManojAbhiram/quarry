@@ -45,11 +45,26 @@ def database_status(source: Path) -> dict:
                    coalesce(sum(json_extract(data, '$.llm_calls')), 0)
             FROM usage_events WHERE julianday(created_at) >= julianday('now', '-1 day')
         """).fetchone()
+        held_sends = db.execute("""
+            SELECT count(*) FROM outreach_enrollments WHERE status = 'active' AND (
+                json_extract(data, '$.send_claim.state') = 'uncertain' OR (
+                    json_extract(data, '$.send_claim.state') = 'pending'
+                    AND julianday(json_extract(data, '$.send_claim.attempted_at."$dt"')) <= julianday('now', '-10 minutes')
+                )
+            )
+        """).fetchone()[0]
+        stale_mailboxes = db.execute("""
+            SELECT count(*) FROM outreach_mailboxes WHERE coalesce(json_extract(data, '$.imap_host'), '') != ''
+                AND (coalesce(julianday(json_extract(data, '$.imap_last_success_at."$dt"')), 0)
+                    < julianday('now', '-30 minutes'))
+        """).fetchone()[0]
     return {
         "observed_at": datetime.now(timezone.utc).isoformat(),
         "jobs_by_status": jobs,
         "oldest_due_job_seconds": int(oldest_due_age),
         "failed_jobs_last_24h": failed_last_day,
+        "held_sends": held_sends,
+        "stale_mailboxes": stale_mailboxes,
         "provider_usage_last_24h": {
             "estimated_cost_usd": round(cost, 4), "serper_calls": searches, "llm_calls": llm,
         },
@@ -66,6 +81,7 @@ def main() -> int:
     backup.add_argument("destination", type=Path)
     status = subcommands.add_parser("status", help="print queue and provider usage as JSON")
     status.add_argument("--max-queue-age", type=int, help="exit nonzero when a due job exceeds this age in seconds")
+    status.add_argument("--check-outreach", action="store_true", help="exit nonzero for held sends or stale inbox polling")
     subcommands.add_parser("check", help="check the SQLite file and migration table")
     sql = subcommands.add_parser("sql", help="open a read-only database console or execute one SQL statement")
     sql.add_argument("statement", nargs="?")
@@ -105,7 +121,10 @@ def main() -> int:
         return 0
     result = database_status(args.database)
     print(json.dumps(result))
-    return int(args.max_queue_age is not None and result["oldest_due_job_seconds"] > args.max_queue_age)
+    return int(
+        (args.max_queue_age is not None and result["oldest_due_job_seconds"] > args.max_queue_age)
+        or (args.check_outreach and (result["held_sends"] > 0 or result["stale_mailboxes"] > 0))
+    )
 
 
 if __name__ == "__main__":

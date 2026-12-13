@@ -11,6 +11,16 @@ spec.loader.exec_module(pull_release)
 
 
 class ReleaseSelectionTest(unittest.TestCase):
+    def test_failed_release_is_not_selected_again(self):
+        commit = "c" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "failed").write_text(commit + "\n")
+            with patch.object(pull_release, "STATE", state):
+                with patch.object(pull_release, "github", return_value={"object": {"sha": commit}}) as github:
+                    self.assertIsNone(pull_release.current_release())
+                    github.assert_called_once_with("/git/ref/heads/main")
+
     def test_current_main_requires_a_successful_publish_job(self):
         commit = "a" * 40
         for conclusion, expected in (("skipped", None), ("success", commit)):

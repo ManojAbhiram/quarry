@@ -20,6 +20,7 @@ export const outreachApi = {
   start: (id) => api.post(`/outreach/sequences/${e(id)}/start`),
   pause: (id) => api.post(`/outreach/sequences/${e(id)}/pause`),
   stats: (id) => api.get(`/outreach/sequences/${e(id)}/stats`),
+  resolveSend: (id, action, attemptedAt) => api.post(`/outreach/enrollments/${e(id)}/resolve-send`, { action, attempted_at: attemptedAt }),
   enrollmentCandidates: (id, listId) => api.post(`/outreach/sequences/${e(id)}/enrollment-candidates`, { list_id: listId }),
   enroll: (id, d) => api.post(`/outreach/sequences/${e(id)}/enroll`, d),
 }

@@ -168,7 +168,7 @@ describe('Signup', () => {
     expect(await screen.findByText('Enter your name.')).toBeInTheDocument()
     expect(screen.getByText('Enter your email address.')).toBeInTheDocument()
     expect(screen.getByText('Enter your organization name.')).toBeInTheDocument()
-    expect(screen.getByText('Enter your organization domain.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/^Organization website/)).not.toBeRequired()
     expect(auth.register).not.toHaveBeenCalled()
   })
 
@@ -176,7 +176,7 @@ describe('Signup', () => {
     await userEvent.type(screen.getByLabelText(/^Full name/), 'Asha')
     await userEvent.type(screen.getByLabelText(/^Work email/), 'a@b.co')
     await userEvent.type(screen.getByLabelText(/^Organization name/), 'Acme')
-    await userEvent.type(screen.getByLabelText(/^Organization domain/), 'acme.io')
+    await userEvent.type(screen.getByLabelText(/^Organization website/), 'acme.io')
     await userEvent.type(screen.getByLabelText(/^Password/), password)
     await userEvent.type(screen.getByLabelText(/^Confirm password/), confirm)
   }

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import func
+
 from app.core.logger import logger
 from app.core.security_crypto import decrypt_secret, encrypt_secret
 from app.db.models import TABLES
@@ -52,26 +54,30 @@ async def public(doc: dict) -> dict:
 
 
 async def matching_leads(user_id: str, q: dict) -> list[dict]:
-    rows = await _leads.find(_leads.model.user_id == user_id, limit=5000)
+    model = _leads.model
+    conditions = [model.user_id == user_id]
+    if request_id := q.get("request_id"):
+        conditions.append(model.request_id == request_id)
     text = (q.get("text") or "").strip().lower()
     min_score = float(q.get("min_score") or 0)
+    if min_score:
+        conditions.append(func.coalesce(model.match_score, 0) >= min_score)
     kinds = q.get("signal_kinds") or []
     sig_domains: set[str] = set()
     if kinds:
         sig_domains = {s["domain"] for s in await signals.recent_signals(user_id, days=int(q.get("signal_days") or 14))
                        if s["kind"] in kinds}
     out = []
-    for lead in rows:
-        if q.get("request_id") and lead.get("request_id") != q["request_id"]:
-            continue
-        if (lead.get("match_score") or 0) < min_score:
-            continue
-        hay = f"{lead.get('title', '')} {lead.get('snippet', '')} {lead.get('url', '')}".lower()
-        if text and text not in hay:
-            continue
-        if kinds and signals.domain_of(lead.get("url") or "") not in sig_domains:
-            continue
-        out.append(lead)
+    cursor = ""
+    while rows := await _leads.find(*conditions, model.id > cursor, order_by=model.id, limit=500):
+        for lead in rows:
+            hay = f"{lead.get('title', '')} {lead.get('snippet', '')} {lead.get('url', '')}".lower()
+            if text and text not in hay:
+                continue
+            if kinds and signals.domain_of(lead.get("url") or "") not in sig_domains:
+                continue
+            out.append(lead)
+        cursor = rows[-1]["_id"]
     return out
 
 

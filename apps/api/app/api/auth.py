@@ -50,10 +50,7 @@ async def register(body: RegisterRequest, request: Request, response: Response):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     logger.info("Registering new user: %s", body.email)
-    try:
-        org_doc = await create_organization(body.org_name, body.org_domain)
-    except IntegrityError:
-        raise HTTPException(status_code=400, detail="Organization domain already registered") from None
+    org_doc = await create_organization(body.org_name, None, website_hint=body.org_domain)
     org_id = str(org_doc["_id"])
 
     doc = {

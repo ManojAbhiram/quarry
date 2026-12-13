@@ -18,7 +18,6 @@ export default function Signup() {
       name: (v) => (!v.trim() ? 'Enter your name.' : ''),
       email: (v) => (!v.trim() ? 'Enter your email address.' : !EMAIL_RE.test(v.trim()) ? 'Enter a valid email address.' : ''),
       org_name: (v) => (!v.trim() ? 'Enter your organization name.' : ''),
-      org_domain: (v) => (!v.trim() ? 'Enter your organization domain.' : ''),
       password: (v) => (!v ? 'Enter a password.' : v.length < MIN_PASSWORD ? `Use at least ${MIN_PASSWORD} characters.` : ''),
       confirm: (v, all) => (!v ? 'Confirm your password.' : v !== all.password ? 'Passwords do not match.' : ''),
     },
@@ -62,7 +61,8 @@ export default function Signup() {
         <Field label="Work email" type="email" name="email" autoComplete="email" required placeholder="you@company.com" {...form.bind('email')} />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Organization name" name="org_name" autoComplete="organization" required {...form.bind('org_name')} />
-          <Field label="Organization domain" name="org_domain" autoComplete="off" required placeholder="company.com" {...form.bind('org_domain')} />
+          <Field label="Organization website (optional)" name="org_domain" autoComplete="off" placeholder="company.com" {...form.bind('org_domain')} />
+          <p className="text-xs text-muted">Joining an existing workspace? Open the invitation link your team sent you.</p>
         </div>
         <PasswordField label="Password" name="password" autoComplete="new-password" required hint={`At least ${MIN_PASSWORD} characters.`} {...form.bind('password')} />
         <Field label="Confirm password" type="password" name="confirm" autoComplete="new-password" required {...form.bind('confirm')} />

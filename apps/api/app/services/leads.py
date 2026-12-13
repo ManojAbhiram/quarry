@@ -229,6 +229,10 @@ def _is_seller_or_junk_lead(lead: dict, seller_names: set[str]) -> bool:
 # ── Pipeline stages ───────────────────────────────────────────────────────────
 
 async def _generate_and_store_queries(request_id: str, payload: dict) -> list[str]:
+    batch = "additional" if payload.get("_extra_queries_round") else "initial"
+    request = await get_request_by_id(request_id, str(payload.get("user_id", "")))
+    if request and (saved_queries := (request.get("query_batches") or {}).get(batch)):
+        return saved_queries
     queries = [
         query for query in await generate_sales_queries(payload)
         if not re.search(r"(?<![\w-])(?:filetype|ext)\s*:", query, re.I)
@@ -236,7 +240,7 @@ async def _generate_and_store_queries(request_id: str, payload: dict) -> list[st
     if not queries:
         logger.warning("No queries generated for request %s", request_id)
         return []
-    await add_queries_to_lead_request(request_id, queries)
+    await add_queries_to_lead_request(request_id, queries, batch=batch)
     logger.info("Stored %d queries for request %s", len(queries), request_id)
     return queries
 

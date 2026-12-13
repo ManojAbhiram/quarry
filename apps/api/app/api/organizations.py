@@ -3,7 +3,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.core.logger import logger
 from app.db.organizations import (
     create_organization,
-    get_organization_by_domain,
     get_organization_by_id,
     update_organization,
 )
@@ -19,10 +18,7 @@ async def create_organization_endpoint(
     body: OrganizationCreate,
     current_user: dict = Depends(get_current_user),
 ):
-    if await get_organization_by_domain(body.domain):
-        raise HTTPException(status_code=409, detail="An organization with this domain already exists")
-
-    org = await create_organization(name=body.name, domain=body.domain)
+    org = await create_organization(name=body.name, domain=None, website_hint=body.domain)
     await update_user(str(current_user["_id"]), {"org_id": org["_id"]})
     logger.info("User %s linked to org %s", current_user.get("email"), org["_id"])
     return org_to_out(org)
@@ -53,7 +49,7 @@ async def update_my_organization(
     if body.name is not None:
         update_fields["name"] = body.name
     if body.domain is not None:
-        update_fields["domain"] = body.domain.lower().strip()
+        update_fields["website_hint"] = body.domain.lower().strip()
 
     if not update_fields:
         raise HTTPException(status_code=400, detail="No fields to update")

@@ -6,7 +6,7 @@ class RegisterRequest(BaseModel):
     name: str
     password: str
     org_name: str
-    org_domain: str
+    org_domain: str = ""
 
     @field_validator("password")
     @classmethod

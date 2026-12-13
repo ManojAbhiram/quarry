@@ -4,7 +4,7 @@ import io
 import logging
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, BackgroundTasks, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.schemas.request_intake import (
     RequestIntakeCreate,
@@ -23,8 +23,8 @@ import app.services.request_intake_service as svc
 import app.services.competitor_service as competitor_svc
 import app.services.pipeline_jobs as pipeline_jobs
 from app import jobs
-from app.services.leads import run_pipeline_background, run_direct_companies_background
-from app.db.requests import get_request_by_id
+from app.services.leads import run_pipeline_background
+from app.db.requests import fail_unqueued_run, get_request_by_id
 from app.db.users import get_user_serper_key
 from app import usage
 
@@ -62,11 +62,10 @@ async def run_parallel_pipelines(
         logger.error("Parallel pipelines failed for request_id=%s: %s", request_id, exc, exc_info=True)
 
 async def _launch_durable(
-    background_tasks: BackgroundTasks, user_id: str, request_id: str, kind: str, payload: dict, fallback: tuple,
+    user_id: str, request_id: str, kind: str, payload: dict,
     estimate: dict,
 ) -> None:
-    """Queue the run on the durable job queue; if the queue is unavailable, fall back to in-process BackgroundTasks
-    (the run then does not survive a restart). The Serper key is never stored in the job: the worker loads it."""
+    """Accept a research run after its job is persisted."""
     async with svc.pipeline_handoff(request_id, user_id):
         try:
             await usage.begin_run(user_id, request_id, estimate)
@@ -75,9 +74,13 @@ async def _launch_durable(
         try:
             await jobs.enqueue(kind, payload, owner_id=user_id, max_attempts=pipeline_jobs.PIPELINE_MAX_ATTEMPTS)
         except Exception as exc:
-            logger.error("Could not enqueue %s for request %s (%s); falling back to BackgroundTasks", kind, request_id, exc)
-            fn, *args = fallback
-            background_tasks.add_task(fn, *args)
+            logger.exception("Could not enqueue %s for request %s", kind, request_id)
+            message = "The research queue is temporarily unavailable. Try launching again."
+            try:
+                await fail_unqueued_run(request_id, user_id, reason=message, reason_code="queue_unavailable")
+            except Exception:
+                logger.exception("Could not record the queue failure for request %s", request_id)
+            raise HTTPException(status_code=503, detail=message) from exc
 
 
 router = APIRouter(prefix="/requests", tags=["request-intake"])
@@ -95,7 +98,8 @@ async def analyze_source_endpoint(
         current_user.get("email"),
         [f.filename for f in files] if files else None,
     )
-    return await svc.analyze_sources(description, files, urls)
+    async with usage.tracked(str(current_user["_id"])):
+        return await svc.analyze_sources(description, files, urls)
 
 
 @router.post("/suggest-chip", response_model=SuggestChipResponse)
@@ -104,12 +108,13 @@ async def suggest_chip_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     logger.info("Chip suggestion for user=%s chip_type=%s", current_user.get("email"), body.chip_type)
-    suggestion = await svc.suggest_chip(
-        chip_type=body.chip_type,
-        product_name=body.product_name or "",
-        product_category=body.product_category or "",
-        current_description=body.current_description or "",
-    )
+    async with usage.tracked(str(current_user["_id"])):
+        suggestion = await svc.suggest_chip(
+            chip_type=body.chip_type,
+            product_name=body.product_name or "",
+            product_category=body.product_category or "",
+            current_description=body.current_description or "",
+        )
     return SuggestChipResponse(suggestion=suggestion)
 
 
@@ -129,7 +134,8 @@ async def generate_icp_endpoint(
         "ICP generation for user=%s product=%s request_id=%s",
         current_user.get("email"), body.product_name, request_id,
     )
-    icp_data = await svc.generate_icp(body.model_dump(), request_id, user_id)
+    async with usage.tracked(user_id):
+        icp_data = await svc.generate_icp(body.model_dump(), request_id, user_id)
     # NOTE: Competitor pipeline is intentionally NOT triggered here.
     # It runs exactly once from the /launch endpoint to avoid duplicate executions.
     return StructuredICP(**icp_data)
@@ -141,13 +147,13 @@ async def check_consistency_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     logger.info("ICP consistency check for user=%s", current_user.get("email"))
-    return await svc.check_consistency(body.model_dump())
+    async with usage.tracked(str(current_user["_id"])):
+        return await svc.check_consistency(body.model_dump())
 
 
 @router.post("/launch", response_model=RequestIntakeResponse, status_code=202)
 async def create_request_endpoint(
     body: RequestIntakeCreate,
-    background_tasks: BackgroundTasks,
     draft_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
@@ -196,7 +202,6 @@ async def create_request_endpoint(
     )
 
     await _launch_durable(
-        background_tasks,
         user_id,
         request_id,
         pipeline_jobs.PIPELINE_RUN,
@@ -206,11 +211,6 @@ async def create_request_endpoint(
             "product_desc": product_desc,
             "user_id": user_id,
         },
-        fallback=(
-            (run_parallel_pipelines, request_id, pipeline_payload, product_desc, user_id, serper_api_key)
-            if product_desc
-            else (run_pipeline_background, request_id, pipeline_payload, user_id, serper_api_key)
-        ),
         estimate=estimate,
     )
 
@@ -276,7 +276,6 @@ async def parse_companies_csv_endpoint(
 @router.post("/launch-direct", response_model=RequestIntakeResponse, status_code=202)
 async def launch_direct_companies_endpoint(
     body: DirectCompaniesCreate,
-    background_tasks: BackgroundTasks,
     draft_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
@@ -298,7 +297,6 @@ async def launch_direct_companies_endpoint(
     request_id = await svc.create_direct_companies_request(body, user_id, draft_id)
 
     await _launch_durable(
-        background_tasks,
         user_id,
         request_id,
         pipeline_jobs.PIPELINE_DIRECT,
@@ -308,9 +306,6 @@ async def launch_direct_companies_endpoint(
             "target_roles": body.target_roles,
             "user_id": user_id,
         },
-        fallback=(
-            run_direct_companies_background, request_id, body.companies, body.target_roles, user_id, serper_api_key
-        ),
         estimate=estimate,
     )
 
