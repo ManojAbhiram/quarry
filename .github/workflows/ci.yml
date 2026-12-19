@@ -43,7 +43,8 @@ jobs:
 
   web:
     name: Web (lint + vitest + build)
-    runs-on: ubuntu-latest
+    # Playwright 1.59 bundles Chromium for Ubuntu 24.04 and cannot install it on 26.04.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: apps/web
