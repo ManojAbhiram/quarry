@@ -147,6 +147,21 @@ async def test_pilot_signup_website_is_optional_and_privacy_contact_is_public(or
         await browser.close()
 
 
+async def assert_signup_grid(page, columns):
+    names = ("name", "email", "org_name", "org_domain", "password", "confirm")
+    boxes = [await page.locator(f'input[name="{name}"]').bounding_box() for name in names]
+    assert all(boxes)
+    assert await page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+    for i, box in enumerate(boxes):
+        assert box["width"] == pytest.approx(boxes[0]["width"], abs=1)
+        assert box["x"] == pytest.approx(boxes[i % columns]["x"], abs=1)
+        if i % columns:
+            assert box["y"] == pytest.approx(boxes[i - 1]["y"], abs=1)
+            assert box["x"] > boxes[i - 1]["x"] + boxes[i - 1]["width"]
+        elif i:
+            assert box["y"] > boxes[i - 1]["y"] + boxes[i - 1]["height"]
+
+
 async def test_public_product_and_suggestion(origin, monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -188,6 +203,12 @@ async def test_public_product_and_suggestion(origin, monkeypatch):
         await expect(page.get_by_role("menuitemradio", name="Light", exact=True)).to_have_attribute("aria-checked", "true")
         await page.get_by_role("menuitemradio", name="System", exact=False).click()
         await expect(page.locator("html")).to_have_class("dark")
+        await assert_signup_grid(page, columns=1)
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        await assert_signup_grid(page, columns=2)
+        await page.get_by_role("button", name="Create account").click()
+        await expect(page.locator('input[name="org_name"]')).to_have_attribute("aria-invalid", "true")
+        await assert_signup_grid(page, columns=2)
         await browser.close()
 
 

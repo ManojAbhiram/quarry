@@ -45,6 +45,7 @@ export default function Signup() {
 
   return (
     <AuthLayout
+      wide
       title="Create your account"
       description="Set up your workspace to start finding leads."
       footer={
@@ -57,18 +58,18 @@ export default function Signup() {
       <AuthDivider />
       <form onSubmit={submit} noValidate className="space-y-4">
         <FormAlert error={error} disabled={loading} />
-        <Field label="Full name" name="name" autoComplete="name" autoFocus required {...form.bind('name')} />
-        <Field label="Work email" type="email" name="email" autoComplete="email" required placeholder="you@company.com" {...form.bind('email')} />
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13.5rem),1fr))] gap-4">
+          <Field label="Full name" name="name" autoComplete="name" autoFocus required {...form.bind('name')} />
+          <Field label="Work email" type="email" name="email" autoComplete="email" required placeholder="you@company.com" {...form.bind('email')} />
           <Field label="Organization name" name="org_name" autoComplete="organization" required {...form.bind('org_name')} />
-          <Field label="Organization website (optional)" name="org_domain" autoComplete="off" placeholder="company.com" {...form.bind('org_domain')} />
-          <p className="text-xs text-muted">Joining an existing workspace? Open the invitation link your team sent you.</p>
+          <Field label={<>Organization website <span className="text-xs font-normal text-muted">(optional)</span></>} name="org_domain" autoComplete="off" placeholder="company.com" {...form.bind('org_domain')} />
+          <PasswordField label="Password" name="password" autoComplete="new-password" required hint={`At least ${MIN_PASSWORD} characters.`} {...form.bind('password')} />
+          <Field label="Confirm password" type="password" name="confirm" autoComplete="new-password" required {...form.bind('confirm')} />
         </div>
-        <PasswordField label="Password" name="password" autoComplete="new-password" required hint={`At least ${MIN_PASSWORD} characters.`} {...form.bind('password')} />
-        <Field label="Confirm password" type="password" name="confirm" autoComplete="new-password" required {...form.bind('confirm')} />
         <Button type="submit" loading={loading} className="w-full">
           {loading ? 'Creating account…' : 'Create account'}
         </Button>
+        <p className="text-center text-xs leading-5 text-muted">Joining an existing workspace? Use the invitation link from your team.</p>
       </form>
     </AuthLayout>
   )

@@ -77,7 +77,7 @@ function Aurora() {
 }
 
 /** Page frame shared by the auth screens: the form first (also on phones), a rich brand panel beside it from md up. */
-export function AuthLayout({ title, description, children, footer }) {
+export function AuthLayout({ title, description, children, footer, wide = false }) {
   return (
     <div className="relative flex min-h-screen overflow-hidden bg-app text-ink">
       <Aurora />
@@ -94,7 +94,7 @@ export function AuthLayout({ title, description, children, footer }) {
           </div>
         </div>
         <div className="flex flex-1 items-start justify-center px-4 pb-10 pt-4 sm:px-6 md:items-center md:pt-0">
-          <div className="relative w-full max-w-md">
+          <div className={`relative w-full ${wide ? 'max-w-xl' : 'max-w-md'}`}>
             <div aria-hidden="true" className="absolute -inset-4 rounded-[2rem] bg-gradient-to-br from-primary-400/25 via-transparent to-accent-400/25 blur-2xl" />
             <div className="relative rounded-2xl bg-gradient-to-br from-primary-400/60 via-line to-accent-400/60 p-px shadow-lift">
               <div className="rounded-[15px] bg-surface/90 p-6 backdrop-blur-2xl sm:p-8">
