@@ -169,8 +169,10 @@ async function requestFormData(method, path, formData) {
   return parseResponse(res)
 }
 
-async function requestDownload(path, filename) {
-  const res = await authedFetch(path, { method: 'GET' })
+async function requestDownload(path, filename, payload) {
+  const res = await authedFetch(path, payload === undefined ? { method: 'GET' } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  })
 
   if (!res.ok) {
     throw new Error(`Download failed (${res.status})`)
@@ -185,6 +187,8 @@ async function requestDownload(path, filename) {
   downloadAnchor.click()
   downloadAnchor.remove()
   URL.revokeObjectURL(url)
+  const exported = res.headers?.get('X-Exported-Count')
+  if (exported != null) return { exported: Number(exported), omitted: Number(res.headers.get('X-Omitted-Count') || 0) }
 }
 
 /** A public request that carries no credentials and never tries to refresh a session. */
@@ -251,7 +255,11 @@ export const api = {
   getLeadIntent: (requestId, leadIndex) => request('GET', `/leads/intent/${encodeURIComponent(requestId)}/${leadIndex}`),
 
 
-  exportCompanies: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/companies?format=${format}`, `quarry_companies_${requestId}.${format}`),
+  exportCompanies: (requestId, format = 'csv', leadIds) => requestDownload(
+    `/leads/${encodeURIComponent(requestId)}/export/companies?format=${format}`,
+    `quarry_companies_${requestId}.${format}`,
+    leadIds === undefined ? undefined : { lead_ids: leadIds },
+  ),
   exportCompetitors: (requestId, format = 'csv') => requestDownload(`/leads/${encodeURIComponent(requestId)}/export/competitors?format=${format}`, `quarry_competitors_${requestId}.${format}`),
   exportDecisionMakers: (requestId, format = 'csv', leadId) => {
     const params = new URLSearchParams({ format })
@@ -289,7 +297,8 @@ export const api = {
 
   // Cost controls
   getUsageSummary: () => request('GET', '/usage/summary'),
-  getUsageEstimate: (numLeads, icpDimensions) => request('POST', '/usage/estimate', { num_leads: numLeads, icp_dimensions: icpDimensions }),
+  getUsageEstimate: (numLeads, icpDimensions, researchMode = 'standard', direct = false) =>
+    request('POST', '/usage/estimate', { num_leads: numLeads, icp_dimensions: icpDimensions, research_mode: researchMode, direct }),
   runSample: (data) => request('POST', '/usage/sample-run', data),
 
   // Compliance

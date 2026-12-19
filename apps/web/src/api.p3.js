@@ -45,12 +45,16 @@ export const watchApi = {
   signals: (kind) => api.get(`/watch/signals${kind ? `?kind=${e(kind)}` : ''}`),
   leadSignals: (leadId) => api.get(`/watch/leads/${e(leadId)}/signals`),
   scan: () => api.post('/watch/scan'),
+  setPreferences: (aiNews) => api.put('/watch/preferences', { ai_news_enabled: aiNews }),
 }
 
 export const enrichApi = {
   keys: () => api.get('/enrichment/keys'),
   setKey: (provider, key) => api.put(`/enrichment/keys/${e(provider)}`, { key }),
   deleteKey: (provider) => api.delete(`/enrichment/keys/${e(provider)}`),
-  findWorkEmail: (leadId, contactId) => api.post(`/enrichment/leads/${e(leadId)}/waterfall`, { decision_maker_id: contactId }),
+  findWorkEmail: (leadId, contactId, allowFallback = false) => api.post(`/enrichment/leads/${e(leadId)}/waterfall`, {
+    decision_maker_id: contactId,
+    ...(allowFallback ? { allow_fallback: true } : {}),
+  }),
   verifyContactEmail: (contactId) => api.post(`/verification/decision-makers/${e(contactId)}/verify`),
 }

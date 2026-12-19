@@ -287,6 +287,27 @@ describe('NewRequest step 2', () => {
     ;['Firmographics', 'Equipment & systems', 'Team & decision makers', 'Buying signals', 'Compliance needs', 'Delivery preferences'].forEach((n) => expect(screen.getByRole('region', { name: n })).toBeInTheDocument())
   })
 
+  it('waits for pending autosaves and launches the selected depth and explicit criteria', async () => {
+    const user = userEvent.setup()
+    api.createRequest.mockResolvedValue({})
+    let release
+    api.updateLeadRequest.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    await open()
+    await user.click(screen.getByRole('radio', { name: 'Deep' }))
+    await user.selectOptions(screen.getByLabelText(/required business activity/i), 'manufacturer')
+    fireEvent.change(screen.getByLabelText(/target buyer roles/i), { target: { value: 'Head of Research and Development, CTO' } })
+    await user.click(screen.getByRole('button', { name: /find matching companies/i }))
+    expect(api.createRequest).not.toHaveBeenCalled()
+    expect(api.updateLeadRequest).toHaveBeenCalledTimes(1)
+    release({})
+    await waitFor(() => expect(api.createRequest).toHaveBeenCalledWith(expect.objectContaining({
+      research_mode: 'deep',
+      icp_dimensions: expect.objectContaining({
+        required_activity: 'manufacturer', target_roles: ['Head of Research and Development', 'CTO'],
+      }),
+    }), 'r1'))
+  })
+
   it('saves the draft and confirms with a toast', async () => {
     await open()
     await userEvent.click(screen.getByRole('button', { name: /save draft/i }))

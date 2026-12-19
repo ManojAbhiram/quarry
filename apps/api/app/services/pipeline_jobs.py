@@ -54,7 +54,7 @@ async def handle_pipeline_run(payload: dict) -> dict:
     key = await _prepare(request_id, user_id)
     pipeline_payload = dict(payload.get("pipeline_payload") or {})
     product_desc = payload.get("product_desc") or ""
-    if product_desc:
+    if product_desc and pipeline_payload.get("research_mode", "deep") == "deep":
         await run_parallel_pipelines(request_id, pipeline_payload, product_desc, user_id, key)
     else:
         await run_pipeline_background(request_id, pipeline_payload, user_id, key)
@@ -69,12 +69,14 @@ async def handle_pipeline_direct(payload: dict) -> dict:
         return await _check_outcome(request_id, user_id)
     key = await _prepare(request_id, user_id)
     await run_direct_companies_background(
-        request_id, payload.get("companies") or [], payload.get("target_roles") or [], user_id, key
+        request_id, payload.get("companies") or [], payload.get("target_roles") or [], user_id, key,
+        research_mode=payload.get("research_mode", "deep"),
     )
     return await _check_outcome(request_id, user_id)
 
 
 async def handle_lead_retry_enrichment(payload: dict) -> dict:
+    from app import usage
     from app.services.leads import retry_lead_enrichment
     from app.services.serper import current_serper_key
 
@@ -83,7 +85,11 @@ async def handle_lead_retry_enrichment(payload: dict) -> dict:
     if key:
         current_serper_key.set(key)
     try:
-        return await retry_lead_enrichment(payload["lead_id"], user_id)
+        async with usage.tracked(user_id):
+            with usage.stage("retry_enrichment"):
+                return await retry_lead_enrichment(payload["lead_id"], user_id)
+    except usage.BudgetExceeded as exc:
+        raise jobs.PermanentJobError(str(exc)) from exc
     except LookupError as exc:
         raise jobs.PermanentJobError(str(exc)) from exc
 

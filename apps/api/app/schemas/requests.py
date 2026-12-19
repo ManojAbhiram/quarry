@@ -2,6 +2,8 @@ from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel
 
+from app.schemas.request_intake import ResearchMode
+
 
 class LeadRequestCreate(BaseModel):
     name: str
@@ -13,6 +15,7 @@ class LeadRequestCreate(BaseModel):
 
 class DraftUpdateRequest(BaseModel):
     """Payload for partially updating a draft request."""
+    research_mode: Optional[ResearchMode] = None
     product_intake: Optional[dict] = None
     icp_dimensions: Optional[dict] = None
     status: Optional[str] = None
@@ -21,6 +24,8 @@ class DraftUpdateRequest(BaseModel):
 
 
 class RequestListsUpdate(BaseModel):
+    valid_leads: Optional[list[str]] = None
+    invalid_leads: Optional[list[str]] = None
     saved_companies: Optional[list[str]] = None
     excluded_companies: Optional[list[str]] = None
     manual_adds: Optional[list[dict]] = None
@@ -47,8 +52,13 @@ class LeadRequestOut(BaseModel):
     icp_match_score: Optional[int] = None
     updated_at: Optional[str] = None
     request_type: Optional[str] = None
+    research_mode: Optional[ResearchMode] = None
+    input_companies: list[str] = []
+    target_roles: list[str] = []
     product_intake: Optional[dict] = None
     icp_dimensions: Optional[dict] = None
+    valid_leads: list[str] = []
+    invalid_leads: list[str] = []
     saved_companies: list[str] = []
     excluded_companies: list[str] = []
     manual_adds: list[dict] = []
@@ -116,6 +126,11 @@ def request_to_out(doc: dict, enrich_data: dict | None = None) -> LeadRequestOut
         request_type=doc.get("request_type") or "icp",
         product_intake=product_intake or None,
         icp_dimensions=icp_dimensions or None,
+        research_mode=doc.get("research_mode"),
+        input_companies=doc.get("input_companies") or [],
+        target_roles=doc.get("target_roles") or [],
+        valid_leads=doc.get("valid_leads", []),
+        invalid_leads=doc.get("invalid_leads", []),
         saved_companies=doc.get("saved_companies", []),
         excluded_companies=doc.get("excluded_companies", []),
         manual_adds=doc.get("manual_adds", []),

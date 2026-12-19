@@ -119,7 +119,7 @@ async def suggest_chip_endpoint(
 
 
 @router.post("/generate-icp", response_model=StructuredICP,
-             response_model_exclude={"required_location", "required_industry", "search_country", "search_language"})
+             response_model_exclude={"target_roles", "required_activity", "required_location", "required_industry", "search_country", "search_language"})
 async def generate_icp_endpoint(
     body: ProductIntakeForm,
     request_id: Optional[str] = None,
@@ -165,7 +165,7 @@ async def create_request_endpoint(
     serper_api_key = await get_user_serper_key(user_id)
     if not serper_api_key:
         raise HTTPException(status_code=400, detail=SERPER_KEY_REQUIRED_MSG)
-    estimate = usage.estimate_run(body.num_leads or 10, body.icp_dimensions.model_dump())
+    estimate = usage.estimate_run(body.num_leads or 10, body.icp_dimensions.model_dump(), body.research_mode)
     require_connection()
     request_id = await svc.create_request(body, user_id, draft_id)
 
@@ -187,6 +187,7 @@ async def create_request_endpoint(
                     "product_intake": body.product_intake.model_dump(),
                     "icp_dimensions": body.icp_dimensions.model_dump(),
                     "num_leads": body.num_leads,
+                    "research_mode": body.research_mode,
                 }
         except Exception as exc:
             logger.warning("Could not fetch request doc for pipeline payload (request_id=%s): %s", request_id, exc)
@@ -208,7 +209,7 @@ async def create_request_endpoint(
         {
             "request_id": request_id,
             "pipeline_payload": pipeline_payload,
-            "product_desc": product_desc,
+            "product_desc": product_desc if body.research_mode == "deep" else "",
             "user_id": user_id,
         },
         estimate=estimate,
@@ -293,7 +294,7 @@ async def launch_direct_companies_endpoint(
     if not serper_api_key:
         raise HTTPException(status_code=400, detail=SERPER_KEY_REQUIRED_MSG)
     require_connection()
-    estimate = usage.estimate_direct(len(body.companies))
+    estimate = usage.estimate_direct(len(body.companies), body.research_mode)
     request_id = await svc.create_direct_companies_request(body, user_id, draft_id)
 
     await _launch_durable(
@@ -304,13 +305,14 @@ async def launch_direct_companies_endpoint(
             "request_id": request_id,
             "companies": body.companies,
             "target_roles": body.target_roles,
+            "research_mode": body.research_mode,
             "user_id": user_id,
         },
         estimate=estimate,
     )
 
     return RequestIntakeResponse(
-        message="Direct companies request created. Decision-maker discovery started in background.",
+        message="Direct companies request created. Research started in background.",
         request_id=request_id,
         status="Pending",
     )

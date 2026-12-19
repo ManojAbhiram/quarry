@@ -1,5 +1,7 @@
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 from pydantic import BaseModel, Field
+
+ResearchMode = Literal['quick', 'standard', 'deep']
 
 
 # ── Intake form ───────────────────────────────────────────────────────────────
@@ -33,6 +35,7 @@ class ICPDimension(BaseModel):
 
 
 class StructuredICP(BaseModel):
+    target_roles: list[str] = Field(default_factory=list, max_length=5)
     firmographic: Union[ICPDimension, str] = Field(..., description="industry, company size, revenue, geo, growth stage")
     technographic: Union[ICPDimension, str] = Field(..., description="Relevant equipment, operating systems, or software")
     team_structure: Union[ICPDimension, str] = Field(..., description="Relevant teams, buyer roles, and decision-makers")
@@ -41,6 +44,7 @@ class StructuredICP(BaseModel):
     deployment_pref: Union[ICPDimension, str] = Field(..., description="Relevant delivery, installation, service, or hosting requirements")
     required_location: Optional[str] = Field(None, max_length=160)
     required_industry: Optional[str] = Field(None, max_length=160)
+    required_activity: Literal["manufacturer", "supplier"] | None = None
     search_country: Optional[str] = Field(None, pattern="^[A-Za-z]{2}$")
     search_language: Optional[str] = Field(None, pattern="^[A-Za-z]{2}$")
 
@@ -60,6 +64,7 @@ class FindCompetitorsRequest(BaseModel):
 
 
 class RequestIntakeCreate(BaseModel):
+    research_mode: ResearchMode = 'standard'
     product_intake: ProductIntakeForm
     icp_dimensions: StructuredICP
     num_leads: Optional[int] = Field(10, ge=1, le=200, description="Target number of leads to generate (1-200)")
@@ -71,6 +76,7 @@ class DirectCompaniesCreate(BaseModel):
     The user supplies a list of company names/domains plus the decision-maker
     titles/roles they want to target. No ICP / product intake is required.
     """
+    research_mode: ResearchMode = 'standard'
     title: Optional[str] = Field(None, description="Optional name for this lead request")
     companies: List[str] = Field(..., min_length=1, description="Company names or domains to find decision makers for")
     target_roles: List[str] = Field(

@@ -6,8 +6,8 @@ import ListPicker from './ListPicker'
 /** The menu items for one lead; each reflects the current state ("Remove from saved" vs "Save"). */
 export function actionItems(flags) {
   return [
-    { kind: 'valid', label: flags.valid ? 'Remove valid mark' : 'Mark as valid', Icon: ThumbsUp },
-    { kind: 'invalid', label: flags.invalid ? 'Remove invalid mark' : 'Mark as invalid', Icon: ThumbsDown },
+    { kind: 'valid', label: flags.valid ? 'Undo approval' : 'Approve', Icon: ThumbsUp },
+    { kind: 'invalid', label: flags.invalid ? 'Undo decline' : 'Decline', Icon: ThumbsDown },
     { kind: 'saved', label: flags.saved ? 'Remove from saved' : 'Save company', Icon: Bookmark },
     { kind: 'excluded', label: flags.excluded ? 'Remove from excluded' : 'Exclude company', Icon: Ban },
   ]
@@ -50,14 +50,14 @@ export function FlagTags({ flags }) {
   const tags = [
     flags.saved && 'Saved',
     flags.excluded && 'Excluded',
-    flags.valid && 'Valid',
-    flags.invalid && 'Invalid',
+    flags.valid && 'Approved',
+    flags.invalid && 'Declined',
   ].filter(Boolean)
   if (tags.length === 0) return null
   return (
     <span className="inline-flex flex-wrap gap-1">
       {tags.map((t) => (
-        <span key={t} className="rounded-md border border-line px-1.5 py-0.5 text-xs font-medium text-muted">{t}</span>
+        <span key={t} className={`rounded-md px-1.5 py-0.5 text-xs font-medium ${t === 'Approved' ? 'bg-ok-soft text-ok' : t === 'Declined' ? 'bg-warn-soft text-warn' : 'bg-head text-muted'}`}>{t}</span>
       ))}
     </span>
   )

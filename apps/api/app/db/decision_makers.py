@@ -22,6 +22,23 @@ async def get_decision_makers_for_lead(lead_id: str) -> List[dict]:
     return [dm for dm in await _dms.find(DecisionMaker.lead_id == lead_id) if is_named_contact(dm)]
 
 
+async def update_buyer_posts(lead_id: str, contacts: list[dict]) -> None:
+    """Only attach activity to an existing profile. Never recreate an erased buyer or replace email evidence."""
+    posts = {
+        dm["linkedin_url"]: dm for dm in contacts
+        if dm.get("linkedin_url") and (dm.get("recent_posts") or dm.get("recent_activity_summary"))
+    }
+    if not posts:
+        return
+    for current in await get_decision_makers_for_lead(lead_id):
+        dm = posts.get(current.get("linkedin_url"))
+        if dm and dm.get("name") == current.get("name"):
+            await _dms.update(current["_id"], {
+                "recent_activity_summary": dm.get("recent_activity_summary"),
+                "recent_posts": dm.get("recent_posts") or [],
+            })
+
+
 async def get_decision_makers_for_request(request_id: str) -> List[dict]:
     """Return all decision makers across every lead in a request, with company_name attached."""
     lead_docs = await _leads.find(Lead.request_id == request_id)

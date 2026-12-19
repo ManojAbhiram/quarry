@@ -101,6 +101,7 @@ class LlmClassifier:
         try:
             data = await _llm_json_completion(
                 model="fast",
+                purpose="watch_news",
                 system_prompt="Classify each news headline about a company. Labels: funding, acquisition, launch, "
                               "layoffs, other. Reply JSON: {\"labels\": [label per headline, same order]}.",
                 user_prompt=f"Company: {company}\n{headlines}",

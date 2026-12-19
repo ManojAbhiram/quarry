@@ -25,13 +25,22 @@ export function useSearchKey() {
 
 /** An inline notice with a link to Account settings. Renders nothing unless the key is known to be missing. */
 export default function SearchKeyNotice({ state, className }) {
-  if (state !== 'missing') return null
+  const [needsModel, setNeedsModel] = useState(false)
+  useEffect(() => {
+    let live = true
+    api.get?.('/users/me/ai-connection')?.then((connection) => {
+      if (live) setNeedsModel(connection?.ready === false)
+    }).catch(() => {})
+    return () => { live = false }
+  }, [])
+  if (state !== 'missing' && !needsModel) return null
   return (
     <div role="status" className={`flex items-start gap-3 rounded-md border border-line bg-warn-soft p-3 text-sm text-warn ${className || ''}`}>
       <KeyRound aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
       <p className="min-w-0">
-        <span className="font-semibold">No search key on your account.</span> Finding companies uses your own Serper key, so you can fill this in now but will need one before you launch.{' '}
-        <Link to="/profile" className="font-semibold underline">
+        {state === 'missing' && <><span className="font-semibold">No search key on your account.</span> Finding companies uses your own Serper key.{' '}</>}
+        {needsModel && <>Connect an AI provider and choose a model before starting research.{' '}</>}
+        <Link to="/profile" target="_blank" rel="noopener" className="font-semibold underline">
           Add it in Account settings
         </Link>
       </p>

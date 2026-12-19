@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from app.db.models import TABLES
 from app.services.auth import get_current_user
@@ -32,6 +32,16 @@ class SearchIn(BaseModel):
     query: Optional[QueryIn] = None
     email_alerts: Optional[bool] = None
     slack_webhook_url: Optional[str] = None
+
+
+class WatchPreferences(BaseModel):
+    ai_news_enabled: StrictBool
+
+
+@router.put("/preferences")
+async def update_preferences(body: WatchPreferences, user: dict = Depends(get_current_user)):
+    await signals.set_news_preference(_uid(user), body.ai_news_enabled)
+    return body
 
 
 def _dump(body: SearchIn) -> dict:

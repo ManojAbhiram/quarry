@@ -7,6 +7,7 @@ const leadsContext = { requests: [], getResults: vi.fn(), refreshRequests: vi.fn
 vi.mock('../../context/LeadContext', () => ({ useLeads: () => leadsContext }))
 vi.mock('../../api', () => ({
   api: {
+    post: vi.fn(() => Promise.resolve({ id: 'new-draft', status: 'Draft' })),
     findCompetitors: vi.fn(() => Promise.resolve({ results: [], status: 'completed' })),
     getDecisionMakers: vi.fn(() => Promise.resolve({ decision_makers: [] })),
     updateRequestLists: vi.fn(() => Promise.resolve()),
@@ -48,7 +49,8 @@ function renderPage(request, leads, { keepMock = false } = {}) {
       <MemoryRouter initialEntries={['/request/r1']}>
         <Routes>
           <Route path="/request/:id" element={<RequestDetails />} />
-          <Route path="/request/:id/intake" element={<p>Intake page</p>} />
+          <Route path="/request/new-draft/intake" element={<p>Intake page</p>} />
+          <Route path="/request/new-draft/companies" element={<p>Direct companies page</p>} />
         </Routes>
       </MemoryRouter>
     </ToastProvider>,
@@ -57,6 +59,70 @@ function renderPage(request, leads, { keepMock = false } = {}) {
 
 describe('RequestDetails', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('keeps same-name reviews separate and sends only the approved company to export', async () => {
+    const rows = makeLeads(2).map((l) => ({ ...l, company_name: 'Twin' }))
+    renderPage({ status: 'Completed', saved_companies: ['id-1'] }, rows)
+    const user = userEvent.setup()
+    const table = within(await screen.findByRole('table'))
+    await user.click(table.getAllByRole('checkbox', { name: 'Select Twin' })[1])
+    await user.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(api.updateRequestLists).toHaveBeenCalledWith('r1', expect.objectContaining({
+      saved_companies: ['id-1'], valid_leads: ['id-1'],
+    })))
+    api.exportCompanies.mockResolvedValueOnce({ exported: 1, omitted: 0 })
+    await user.click(screen.getByRole('button', { name: 'Export' }))
+    expect(screen.getByRole('combobox', { name: 'Companies to export' })).toHaveValue('approved')
+    await user.click(screen.getByRole('button', { name: 'CSV (.csv)' }))
+    expect(api.exportCompanies).toHaveBeenCalledWith('r1', 'csv', ['id-1'])
+    expect(await screen.findByText(/Exported 1 company/)).toBeInTheDocument()
+  }, 25000)
+
+  it('keeps selections across views and announces hidden rows before a bulk action', async () => {
+    renderPage({ status: 'Completed', saved_companies: ['id-1'] }, makeLeads(2))
+    const user = userEvent.setup()
+    const table = within(await screen.findByRole('table'))
+    await user.click(table.getByRole('checkbox', { name: 'Select Company 000' }))
+    await user.click(screen.getByRole('tab', { name: /^Saved/ }))
+    expect(screen.getByText('Actions include 1 outside this view')).toBeInTheDocument()
+    await user.click(table.getByRole('checkbox', { name: 'Select Company 001' }))
+    await user.click(screen.getByRole('button', { name: 'Export' }))
+    expect(screen.getByRole('combobox', { name: 'Companies to export' })).toHaveValue('selected')
+    await user.click(screen.getByRole('button', { name: 'CSV (.csv)' }))
+    expect(api.exportCompanies).toHaveBeenCalledWith('r1', 'csv', ['id-0', 'id-1'])
+  }, 20000)
+
+  it('shows company-only results without polling competitor or buyer endpoints', async () => {
+    renderPage({ status: 'Completed', result_summary: {
+      outcome: 'completed', requested: 1, accepted: 1, research_mode: 'quick',
+      enrichment: { status: 'not_requested', total: 1, completed: 0, pending_stages: [] },
+    } }, makeLeads(1))
+    expect(await screen.findByText('Quick research')).toBeInTheDocument()
+    expect(screen.getByText(/Buyer lookup was skipped/)).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /Decision makers|Competitors/ })).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: 'Decision maker' })).toBeNull()
+    expect(api.findCompetitors).not.toHaveBeenCalled()
+    expect(api.getDecisionMakers).not.toHaveBeenCalled()
+  })
+
+  it('shows only contacts belonging to the selected company and asks before a fallback', async () => {
+    api.getDecisionMakers.mockResolvedValueOnce({ decision_makers: [
+      { id: 'person-1', lead_id: 'id-0', company_name: 'Twin', name: 'Ada One', title: 'CEO' },
+      { id: 'person-2', lead_id: 'id-1', company_name: 'Twin', name: 'Bo Two', title: 'CEO' },
+    ] })
+    enrichApi.keys.mockResolvedValueOnce({ providers: [{ provider: 'hunter', byo_key: true }, { provider: 'pdl', byo_key: true }] })
+    enrichApi.findWorkEmail.mockResolvedValueOnce({ results: [{ found: false, reason: 'no_match' }] })
+    renderPage({ status: 'Completed' }, makeLeads(2).map((l) => ({ ...l, company_name: 'Twin' })))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Decision makers' }))
+    expect(await screen.findByText('Ada One')).toBeInTheDocument()
+    expect(screen.queryByText('Bo Two')).toBeNull()
+    const fallback = await screen.findByRole('checkbox', { name: /Try People Data Labs/ })
+    expect(fallback).not.toBeChecked()
+    await user.click(fallback)
+    await user.click(screen.getByRole('button', { name: 'Find work email for Ada One' }))
+    expect(enrichApi.findWorkEmail).toHaveBeenCalledWith('id-0', 'person-1', true)
+  }, 20000)
 
   it('runs a lookup for the selected contact and announces the row outcome', async () => {
     api.getDecisionMakers.mockResolvedValueOnce({ decision_makers: [
@@ -106,6 +172,24 @@ describe('RequestDetails', () => {
     expect(await screen.findByText('No companies matched this profile')).toBeInTheDocument()
     await userEvent.click(screen.getAllByRole('button', { name: 'Edit request' })[1])
     expect(await screen.findByText('Intake page')).toBeInTheDocument()
+    expect(api.post).toHaveBeenCalledExactlyOnceWith('/requests/r1/draft')
+  })
+
+  it('copies the original direct run only when Edit is clicked', async () => {
+    renderPage({ status: 'Completed', request_type: 'direct_companies', research_mode: 'quick' }, makeLeads(1))
+    const edit = await screen.findByRole('button', { name: 'Edit request' })
+    expect(api.post).not.toHaveBeenCalled()
+    await userEvent.click(edit)
+    expect(await screen.findByText('Direct companies page')).toBeInTheDocument()
+    expect(api.post).toHaveBeenCalledExactlyOnceWith('/requests/r1/draft')
+  })
+
+  it('keeps the existing results open if draft creation fails', async () => {
+    api.post.mockRejectedValueOnce(new Error('unavailable'))
+    renderPage({ status: 'Completed' }, makeLeads(1))
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit request' }))
+    expect(await screen.findByText(/Could not open a new draft/)).toBeInTheDocument()
+    expect(screen.getByRole('table')).toBeInTheDocument()
   })
 
   it('counts qualified companies separately from companies in review and shows the stop reason', async () => {

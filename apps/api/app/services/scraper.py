@@ -12,6 +12,8 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.config import settings
+from app.core.utils import canonical_host
+from app.core.discovery_quality import is_non_company_page
 from app.core.logger import logger
 from app.core.url_guard import (
     GuardedAsyncClient, UnsafeResponseError, UnsafeURLError, check_response_size, playwright_route_guard, safe_get,
@@ -487,7 +489,9 @@ def _clean_html(html: str) -> tuple[str, dict]:
 # Sub-page discovery
 # ---------------------------------------------------------------------------
 
-def _discover_subpages(html: str, base_url: str, max_pages: int = 3) -> list[str]:
+def _discover_subpages(
+    html: str, base_url: str, max_pages: int = 3, *, evidence: bool = False, preferred_url: str | None = None,
+) -> list[str]:
     """
     Find internal links likely to contain lead-relevant content.
     Weighted scoring — contact/about score highest, careers/jobs excluded.
@@ -502,6 +506,13 @@ def _discover_subpages(html: str, base_url: str, max_pages: int = 3) -> list[str
         return []
     base_netloc = urlparse(base_url).netloc
     scored: dict[str, int] = {}
+    if evidence and preferred_url and canonical_host(preferred_url) == canonical_host(base_url):
+        path = urlparse(preferred_url).path
+        if path.startswith("/") and path.rstrip("/") and path != urlparse(base_url).path:
+            # Only copy the path. Keep the guarded homepage origin, without query strings.
+            candidate = urlparse(base_url)._replace(path=path, params="", query="", fragment="").geturl()
+            if not is_non_company_page(candidate):
+                scored[candidate] = 7
 
     for a in soup.find_all("a", href=True):
         href: str = a["href"].strip()
@@ -509,14 +520,22 @@ def _discover_subpages(html: str, base_url: str, max_pages: int = 3) -> list[str
             continue
         full = urljoin(base_url, href)
         parsed = urlparse(full)
-        if parsed.netloc != base_netloc:
+        if parsed.netloc != base_netloc or parsed.scheme not in {"http", "https"}:
             continue
         path = parsed.path.lower()
+        if evidence:
+            if is_non_company_page(full) or re.search(r"/(?:jobs|careers|customers|case-studies)(?:/|$)", path):
+                continue
+            full = parsed._replace(params="", query="", fragment="").geturl()
         # Use weighted scoring from _LEAD_PAGE_KEYWORDS dict
         score = max(
             (_LEAD_PAGE_KEYWORDS.get(kw, 0) for kw in _LEAD_PAGE_KEYWORDS if kw in path),
             default=0
         )
+        if evidence and re.search(
+            r"/(?:products?|manufacturing|factory|facilities|capabilities|catalog(?:ue)?|what-we-do|services)(?:[./-]|$)", path
+        ):
+            score = 6
         if score > 0:
             scored[full] = max(scored.get(full, 0), score)
 
@@ -578,6 +597,7 @@ async def _fetch_html(client: httpx.AsyncClient, url: str, timeout: int) -> tupl
 
 async def scrape_url_with_discovery(
     url: str, *, homepage_first: bool = False, evidence: bool = False,
+    preferred_url: str | None = None, homepage_only: bool = False,
 ) -> tuple[str, dict]:
     """
     Fetch homepage + discovered sub-pages, return combined text and structured data.
@@ -639,20 +659,31 @@ async def scrape_url_with_discovery(
                      url, len(homepage_text), len(homepage_structured))
 
         # ── Sub-pages (now sorted by relevance score) ─────────────────
-        subpages = _discover_subpages(homepage_html, homepage_url, max_pages=2 if evidence else 3)
+        subpages = [] if homepage_only else _discover_subpages(
+            homepage_html, homepage_url, max_pages=2 if evidence else 3,
+            evidence=evidence, preferred_url=preferred_url,
+        )
 
         def record_evidence(page_url: str, html: str, text: str) -> None:
-            if not evidence:
+            if not evidence or canonical_host(page_url) != canonical_host(url) or is_non_company_page(page_url):
                 return
             soup = BeautifulSoup(html, "html.parser")
             structured = _extract_json_ld(soup, organizations_only=True)
             mailto = _extract_mailto_tel(soup).get("contact_email")
             entry = {}
-            if structured.get("company_name"):
+            org_url = structured.get("website")
+            if structured.get("company_name") and (
+                not org_url or (isinstance(org_url, str) and canonical_host(urljoin(page_url, org_url)) == canonical_host(page_url))
+            ):
                 entry["company_name"] = structured["company_name"]
+            elif site_name := _extract_meta_tags(soup).get("company_name"):
+                entry["company_name"] = site_name
+            if soup.title:
+                entry["page_title"] = soup.title.get_text(" ", strip=True)[:300]
             if mailto:
                 entry["contact_email"] = mailto
-            evidence_pages.append({"url": page_url, "text": text, "structured": entry})
+            source_url = urlparse(page_url)._replace(params="", query="", fragment="").geturl()
+            evidence_pages.append({"url": source_url, "text": text, "structured": entry})
 
         record_evidence(homepage_url, homepage_html, homepage_text)
 

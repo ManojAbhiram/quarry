@@ -1,4 +1,5 @@
 import csv
+from html import escape
 import io
 from datetime import datetime
 import openpyxl
@@ -214,6 +215,12 @@ def generate_companies_pdf(leads) -> bytes:
         elements_in_card.append(Spacer(1, 4))
         
 
+        qualification = " / ".join(str(lead[k]).replace("_", " ") for k in
+                                   ("qualification_status", "qualification_reason") if lead.get(k))
+        if qualification:
+            elements_in_card.append(Paragraph(f"<b>Qualification:</b> {escape(qualification)}", value_style))
+        if lead.get("match_explanation"):
+            elements_in_card.append(Paragraph(escape(str(lead["match_explanation"])), value_style))
         grid_data = [
             [
                 Paragraph("<b>Industry:</b>", label_style), Paragraph(lead.get("industry") or "--", value_style),

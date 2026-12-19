@@ -1,6 +1,6 @@
 # Quarry Customer Guide
 
-[Documentation index](../README.md) · Document revision 1.2 · Last reviewed: 10 December 2026
+[Documentation index](../README.md) · Document revision 1.3 · Last reviewed: 19 December 2026
 
 From your first search to confident outreach. A practical guide to finding, reviewing, organizing, and engaging the right companies.
 
@@ -237,6 +237,20 @@ Enter geography and commercial context rather than relying on pre-filled values.
 
 ## 07. Refine Your ICP and Launch
 
+Choose the depth of research before launching. The estimate updates with the mode and company count.
+
+| Mode | Work included |
+|---|---|
+| Quick | Discover and qualify companies, or resolve supplied company identities. Skip buyer research. |
+| Standard (default) | Add target-role research. For discovery, check available company email addresses. Personal email finding remains a separate action. |
+| Deep | Include buyer activity. Discovery also checks technology, market signals when enabled and competitor research when product information is available. Supplied-company research adds profile lookups. |
+
+Quick and Standard search in groups of up to three unique queries and stop when the target is reached. A smaller group can reduce unused searches. Difficult briefs may take additional rounds.
+
+Add a required location, industry or business activity when the distinction matters. A supplier can sell products it does not manufacture. Choosing **Manufacturer** requires supporting evidence on the company site. Activity checks currently recognize English statements. Enter up to five comma-separated target titles, including any acceptable equivalents. Blank roles let Quarry derive titles from the profile.
+
+Companies appear in batches. The run summary separates qualified companies from completed research stages. A completed buyer lookup can find nobody. **Edit request** opens a copy of an already launched request as a new draft, preserving the original results. Launching the copy uses new provider calls.
+
 The ICP review step turns your product brief into editable targeting criteria. Read every section before researching companies.
 
 ### Review the Six Sections
@@ -355,13 +369,15 @@ Begin with identity, then fit, then timing. Use scores to prioritize review rath
 
 1. Open the request and select **Companies**.
 2. Search by company, contact, or location. Use **Filters** for industry, headcount, funding, region, signals, growth, or technology.
-3. Review **Recommended**, **Saved**, **Excluded**, **Valid**, and **Invalid** as needed. Recommended means not yet classified; it is not a separate approval.
+3. Review **All**, **To review**, **Approved**, **Declined**, **Saved**, and **Excluded** as needed. Approval and saving are independent. Check the domain when names coincide. Legacy marks with ambiguous names need fresh review.
 4. Check the company name and website before reading the score.
 5. Click the company to open its drawer. Review **Why it matches**, **Contact**, **Company facts**, **Technology**, and signals.
 6. Follow the source links and confirm that the information supports your brief and is still relevant.
-7. Use the row menu to save, exclude, mark valid/invalid, or **Add to list...**.
+7. Use the row menu to save, exclude, approve, decline, or **Add to list...**.
 
-The first 25 rows are shown initially; **Show more** reveals additional rows. If results remain filtered after Clear, check header search too. Filters rely on available extracted information and may not cover every company characteristic.
+Use **Show more** after the first 25 companies. For Standard and Deep runs, filter by **Named buyer** or **No named buyer**. The **Company email** column can show a general inbox. Open **Decision makers** for a person's work address.
+
+Selections stay checked across company views and filters. Check the count before a bulk action or export. It includes selected rows outside the current view. Use **Clear selection** to start again.
 
 ### Interpret Scores and Sources
 
@@ -388,6 +404,8 @@ For an ICP request, select **Competitors** to inspect alternatives. Filter by si
 **Manual adds** stores a company name and optional website on the request. It does not automatically research the company or find people. Use the known-company workflow when you need enrichment for supplied accounts.
 
 ## 11. Review People and Verify Emails
+
+Use **Role context** to check the evidence behind a title. Public search results can be stale. When both finders are configured, the optional second lookup lets People Data Labs try after Hunter returns an unsuitable address. This may use an extra credit. Suppression always stops a lookup.
 
 ### Find the Right Person
 
@@ -456,12 +474,12 @@ Use list search, rename with **Save name**, verify lead emails, or remove unwant
 | Named lead list | Export CSV | The whole selected list |
 
 1. Decide whether you need the whole request or only an approved shortlist.
-2. For a shortlist, build a named list first and use **Export CSV** from that list.
+2. For a shortlist, choose selected or approved companies from the request export menu. A named list also has its own CSV export.
 3. Choose the appropriate format. CSV is useful for imports; Excel for spreadsheet review; PDF for a readable report.
 4. Open the download and check row count, fields, contact data, and source notices.
 5. Review unwanted or suppressed records before transferring the file securely.
 
-> **Export scope:** Table filters, saved/valid views, and selected rows do not limit request exports. A list export also includes the whole list. Inspect the download; do not assume that only visible rows were exported.
+> **Export scope** — Check the count and scope before downloading. Company exports can include selected rows, the filtered view, approved rows or the entire request. Suppression is checked again when the file is built. A named list export covers the whole list.
 
 The decision-maker PDF omits email addresses. **This company (CSV)** downloads the selected company's contacts using the same server-side suppression checks as **Export all**. Public API reads, lead webhook exports, and HubSpot pushes also apply suppression.
 
@@ -580,6 +598,8 @@ IMAP checks happen periodically, so an update may not be immediate. Check the ma
 Temporary sending errors can be retried automatically. Avoid repeatedly restarting a sequence to bypass a queued retry or safety pause. Each day, handle replies, review opt-outs/bounces, and approve new enrollments before increasing volume.
 
 ## 16. Monitor Accounts with Watch
+
+Scans rotate across eligible domains. News uses keyword matching by default. Turn on **Use AI to classify news** to allow manual and scheduled scans to use your provider credits. You can turn it off again in Watch.
 
 Watch helps you revisit stored leads and identify changes worth investigating. Use a new research request when you need new accounts; saved searches do not launch fresh market discovery.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+from app import usage
 from app.core.discovery_quality import is_named_contact
 from app.core.security_crypto import decrypt_secret, encrypt_secret, mask_secret
 from app.db.decision_makers import EMAIL_FIELDS, get_decision_maker_for_user, save_email_evidence
@@ -70,6 +71,8 @@ async def run_waterfall(user_id: str, person: Person, order: tuple[str, ...] | l
         except Exception:  # noqa: BLE001 - a failing provider must not stop the waterfall
             tried.append({'provider': name, 'status': 'error'})
             continue
+        if prov.needs_key:
+            await usage.record_finder(user_id, name, hit=bool(found))
         if not found:
             tried.append({"provider": name, "status": "miss"})
             continue
@@ -83,7 +86,8 @@ def _missing(reason: str, **details) -> dict:
     return {'found': False, 'email': None, 'provider': None, 'tried': [], **details, 'reason': reason}
 
 
-async def _lookup(user_id: str, lead: dict, dm: dict, user: dict | None, selected: bool) -> dict:
+async def _lookup(user_id: str, lead: dict, dm: dict, user: dict | None, selected: bool,
+                  allow_fallback: bool = False) -> dict:
     from app.watch.signals import domain_of
 
     url = lead.get('url') or ''
@@ -96,9 +100,25 @@ async def _lookup(user_id: str, lead: dict, dm: dict, user: dict | None, selecte
                 **{key: dm.get(key) for key in EMAIL_FIELDS}}
     if not domain or not is_named_contact(dm):
         return _missing('missing_company_or_name')
-    result = await run_waterfall(user_id, Person(name=dm.get('name') or '', domain=domain,
-                                 company=lead.get('title') or '', linkedin_url=dm.get('linkedin_url') or ''),
-                                 order=('hunter', 'pdl') if selected else None, owner_key_only=selected)
+    person = Person(name=dm.get('name') or '', domain=domain, company=lead.get('title') or '',
+                    linkedin_url=dm.get('linkedin_url') or '')
+    result = await run_waterfall(user_id, person, order=('hunter', 'pdl') if selected else None, owner_key_only=selected)
+    checked = await _check_candidate(user_id, result, url, dm, domain, user)
+    # Only one additional finder and only after a local rejection. Suppressions,
+    # ownership changes and negative verification results never trigger extra calls.
+    if selected and allow_fallback and checked.get('reason') == 'unconfirmed_address' and result['provider'] == 'hunter':
+        matcher = await load_matcher(user_id)
+        if matcher.matches(url):
+            return _missing('suppressed')
+        fallback = await run_waterfall(user_id, person, order=('pdl',), owner_key_only=True)
+        attempts = [*result['tried'], *fallback['tried']]
+        if fallback['found']:
+            checked = await _check_candidate(user_id, fallback, url, dm, domain, user)
+        checked['tried'] = attempts
+    return checked
+
+
+async def _check_candidate(user_id: str, result: dict, url: str, dm: dict, domain: str, user: dict | None) -> dict:
     if not result['found']:
         statuses = {attempt['status'] for attempt in result['tried']}
         configured = any(t['provider'] != 'scrape' and t['status'] != 'skipped_no_key' for t in result['tried'])
@@ -134,7 +154,7 @@ async def _lookup(user_id: str, lead: dict, dm: dict, user: dict | None, selecte
 
 
 async def enrich_lead(user_id: str, lead_id: str, decision_maker_id: str | None = None, *,
-                      user: dict | None = None) -> dict:
+                      user: dict | None = None, allow_fallback: bool = False) -> dict:
     """Fill missing addresses for owned contacts, or check the selected row only."""
     lead = await _leads.get(_id=lead_id, user_id=user_id)
     if not lead:
@@ -152,7 +172,7 @@ async def enrich_lead(user_id: str, lead_id: str, decision_maker_id: str | None 
         key = user_id, dm['_id']
         task = _lookups.get(key)
         if task is None:
-            task = asyncio.create_task(_lookup(user_id, lead, dm, user, selected))
+            task = asyncio.create_task(_lookup(user_id, lead, dm, user, selected, allow_fallback))
             _lookups[key] = task
             task.add_done_callback(lambda finished, lookup_key=key: _lookups.pop(lookup_key, None))
         result = await asyncio.shield(task)

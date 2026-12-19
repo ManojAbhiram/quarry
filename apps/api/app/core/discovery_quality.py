@@ -45,6 +45,30 @@ def _qualification_region(location: str) -> str | None:
     return next((code for code, names in _ADDITIONAL_COUNTRIES.items() if names & components), None)
 
 
+_COUNTRY_NAMES = {
+    "IN": "india", "GB": "uk", "AE": "uae", "CA": "canada", "AU": "australia",
+    "SG": "singapore", "NZ": "new zealand", "ZA": "south africa", "DE": "germany",
+    "BR": "brazil", "CN": "china", "JP": "japan", "MX": "mexico", "FR": "france",
+}
+
+
+def _location_tokens(text: str) -> str:
+    """Normalize aliases without treating a city as proof of a whole country."""
+    text = text.casefold().replace(".", "")
+    for pattern, replacement in (
+        (r"\b(?:united states(?: of america)?|usa)\b", "us"),
+        (r"\b(?:united kingdom|great britain)\b", "uk"),
+        (r"\bunited arab emirates\b", "uae"),
+        (r"\bbangalore\b", "bengaluru"),
+        (r"\bbombay\b", "mumbai"),
+        (r"\bmadras\b", "chennai"),
+        (r"\bcalcutta\b", "kolkata"),
+        (r"\bgurgaon\b", "gurugram"),
+    ):
+        text = re.sub(pattern, replacement, text)
+    return " ".join(re.findall(r"\w+", text))
+
+
 def is_non_company_page(url: str) -> bool:
     value = str(url or "").strip()
     if not value:
@@ -97,19 +121,32 @@ def required_criterion_reason(item: dict, dimensions: dict) -> tuple[str, str] |
         if not value or evidence.get("evidence_status") != "observed":
             unknown = unknown or ("needs_review", f"required_{field}_unconfirmed")
             continue
-        actual_tokens = " ".join(re.findall(r"\w+", value.casefold()))
-        wanted_tokens = " ".join(re.findall(r"\w+", wanted.casefold()))
-        if f" {wanted_tokens} " in f" {actual_tokens} ":
+        if field == "location":
+            # Country codes in a standalone requirement are unambiguous. Do not turn
+            # words such as "in" or state abbreviations in addresses into countries.
+            value = _COUNTRY_NAMES.get(value.strip(), value)
+            wanted = _COUNTRY_NAMES.get(wanted.strip().upper(), wanted)
+            actual_tokens, wanted_tokens = _location_tokens(value), _location_tokens(wanted)
+        else:
+            actual_tokens = " ".join(re.findall(r"\w+", value.casefold()))
+            wanted_tokens = " ".join(re.findall(r"\w+", wanted.casefold()))
+        if wanted_tokens and f" {wanted_tokens} " in f" {actual_tokens} ":
             continue
         if field == "location":
-            actual_region = _qualification_region(value)
-            wanted_region = _qualification_region(wanted)
+            actual_region = _qualification_region(value.replace(".", ""))
+            wanted_region = _qualification_region(wanted.replace(".", ""))
             if actual_region and wanted_region and actual_region != wanted_region:
                 return "excluded", "required_location_mismatch"
             # A single office does not rule out another office in a city or state.
             unknown = unknown or ("needs_review", "required_location_unconfirmed")
         else:
             unknown = unknown or ("needs_review", "required_industry_unconfirmed")
+    activity = dimensions.get("required_activity")
+    if activity:
+        observation = (item.get("provenance") or {}).get("activity") or {}
+        if (observation.get("evidence_status") != "observed" or observation.get("value") != activity
+                or not observation.get("evidence_text") or not observation.get("source_url")):
+            unknown = unknown or ("needs_review", "required_activity_unconfirmed")
     return unknown
 
 
@@ -122,8 +159,24 @@ def is_named_contact(contact: dict) -> bool:
     )
 
 
+def _role_tokens(role: str) -> str:
+    role = " ".join(re.findall(r"\w+", role.casefold().replace(".", "")))
+    for expanded, short in (
+        ("chief executive officer", "ceo"), ("chief technology officer", "cto"),
+        ("chief financial officer", "cfo"), ("chief operating officer", "coo"),
+        ("chief marketing officer", "cmo"), ("chief revenue officer", "cro"),
+        ("chief information officer", "cio"), ("vice president", "vp"),
+        ("senior vp", "svp"), ("executive vp", "evp"), ("cofounder", "co founder"),
+    ):
+        role = re.sub(rf"\b{expanded}\b", short, role)
+    return re.sub(r"\b(vp|svp|evp|head|director) of ", r"\1 ", role)
+
+
 def is_decision_maker_title(title: str, target_roles: list[str]) -> bool:
     title = str(title or "").strip()
-    if _LEADERSHIP.search(title):
-        return True
-    return any(role and re.search(rf"(?<!\w){re.escape(role)}(?!\w)", title, re.I) for role in target_roles)
+    if not title or re.search(r"\b(?:former|previously|ex|assistant to|office of)\b", title, re.I):
+        return False
+    if not target_roles:
+        return bool(_LEADERSHIP.search(title))
+    normalized = _role_tokens(title)
+    return any(f" {wanted} " in f" {normalized} " for role in target_roles if role and (wanted := _role_tokens(role)))

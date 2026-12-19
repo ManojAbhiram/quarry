@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import { IntentScoreBadge } from '../../components/intent/IntentPanel'
-import { contactOf, leadKey, matchScore } from './leadHelpers'
+import { contactOf, leadKey, leadName, matchScore } from './leadHelpers'
 import CompanyLogo from '../../components/CompanyLogo'
 import { Dash, EmailStatusBadge, EnrichmentFailedBadge, ExtLink, ScoreBar } from './ui'
 import LeadActionsMenu, { FlagTags } from './LeadActions'
@@ -60,21 +60,28 @@ function IntentCell({ lead }) {
 
 function EmailCell({ lead }) {
   const email = lead.email || lead.contact_email
+  if (!email) return <span className="text-xs text-muted">No company email</span>
   return (
     <div className="min-w-0">
-      {email ? <p className="break-all text-sm text-ink">{email}</p> : <Dash />}
+      <p className="break-all text-sm text-ink">{email}</p>
       <EmailStatusBadge lead={lead} className="mt-1" />
     </div>
   )
 }
 
-export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAll, onOpen, flagsFor, onToggleFlag, signalsByDomain = {}, signalState = 'ready' }) {
+function Fit({ lead }) {
+  if (lead.qualification_status === 'needs_review') return <span className="text-xs font-semibold text-warn">Needs review</span>
+  if (lead.company_origin === 'provided') return 'Provided by user'
+  return lead.match_score == null ? <Dash /> : <ScoreBar value={matchScore(lead)} />
+}
+
+export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAll, onOpen, flagsFor, onToggleFlag, signalsByDomain = {}, signalState = 'ready', companyOnly }) {
   const signalsOf = (lead) => signalsByDomain[domainOf(lead.url)]
   const wide = useWide()
   const allSelected = leads.length > 0 && leads.every((l) => selected.has(leadKey(l)))
   const rowProps = (lead) => {
-    const name = leadKey(lead)
-    return { lead, name, contact: contactOf(lead), flags: flagsFor(name), isSelected: selected.has(name) }
+    const id = leadKey(lead)
+    return { id, name: leadName(lead), contact: contactOf(lead), flags: flagsFor(id), isSelected: selected.has(id) }
   }
 
   return (
@@ -82,26 +89,27 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
       {/* Phones: stacked cards */}
       <ul className="space-y-3 md:hidden">
         {leads.map((lead, i) => {
-          const { name, contact, flags, isSelected } = rowProps(lead)
+          const { id, name, contact, flags, isSelected } = rowProps(lead)
           return (
-            <li key={lead._originalIndex} data-flip-id={wide ? undefined : `m-${lead._originalIndex}`} data-reveal-row={i < 8 ? '' : undefined}>
+            <li key={id} data-flip-id={wide ? undefined : `m-${id}`} data-reveal-row={i < 8 ? '' : undefined}>
              <div className="card card-hover !overflow-visible p-3">
               <div className="flex items-start gap-1">
-                <SelectBox checked={isSelected} onChange={() => onToggleSelect(name)} label={`Select ${name}`} />
+                <SelectBox checked={isSelected} onChange={() => onToggleSelect(id)} label={`Select ${name}`} />
                 <div className="min-w-0 flex-1">
                   <button type="button" onClick={() => onOpen(lead)} className="flex min-h-10 w-full items-center text-left text-sm font-semibold text-ink break-words hover:underline">
                     {name}
                   </button>
                   <p className="text-xs text-muted break-words">{[lead.industry, lead.location].filter(Boolean).join(' · ') || 'No industry or location'}</p>
+                  {lead.url && <ExtLink className="break-all text-xs" href={lead.url}>{domainOf(lead.url)}</ExtLink>}
                   <EnrichmentFailedBadge lead={lead} className="mt-1" />
                   <RowSignals signals={signalsOf(lead)} state={signalState} />
                 </div>
-                <LeadActionsMenu name={name} flags={flags} onToggle={(kind) => onToggleFlag(name, kind)} leadIds={[lead._id || lead.id]} />
+                <LeadActionsMenu name={name} flags={flags} onToggle={(kind) => onToggleFlag(id, kind)} leadIds={[id]} />
               </div>
               <dl className="mt-2 grid grid-cols-[5.5rem_1fr] items-center gap-x-3 gap-y-2 text-sm">
                 <dt className="text-xs text-muted">Match</dt>
-                <dd>{lead.company_origin === 'provided' ? 'Provided by user' : lead.qualification_status === 'needs_review'
-                  ? 'Needs review' : <ScoreBar value={matchScore(lead)} className="justify-start" />}</dd>
+                <dd><Fit lead={lead} /></dd>
+                {!companyOnly && <>
                 <dt className="text-xs text-muted">Decision maker</dt>
                 <dd className="min-w-0">
                   {contact.name ? (
@@ -111,8 +119,9 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
                     </>
                   ) : <Dash />}
                 </dd>
-                <dt className="text-xs text-muted">Email</dt>
+                <dt className="text-xs text-muted">Company email</dt>
                 <dd className="min-w-0"><EmailCell lead={lead} /></dd>
+                </>}
                 <dt className="text-xs text-muted">Intent</dt>
                 <dd><IntentCell lead={lead} /></dd>
               </dl>
@@ -133,20 +142,22 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
               <th scope="col" className="w-12 rounded-tl-2xl px-2 py-2.5">
                 <SelectBox checked={allSelected} onChange={() => onToggleAll(!allSelected)} label="Select all shown companies" />
               </th>
-              <th scope="col" className="w-[31%] px-3 py-2.5">Company</th>
+              <th scope="col" className="px-3 py-2.5">Company</th>
+              {!companyOnly && <>
               <th scope="col" className="w-[16%] px-3 py-2.5">Decision maker</th>
-              <th scope="col" className="w-[26%] px-3 py-2.5">Email</th>
+              <th scope="col" className="w-[22%] px-3 py-2.5">Company email</th>
+              </>}
               <th scope="col" className="w-[12%] px-3 py-2.5">Match</th>
-              <th scope="col" className="w-[9%] px-3 py-2.5">Intent</th>
+              <th scope="col" className="w-24 px-3 py-2.5">Intent</th>
               <th scope="col" className="w-12 rounded-tr-2xl px-2 py-2.5"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             {leads.map((lead, i) => {
-              const { name, contact, flags, isSelected } = rowProps(lead)
+              const { id, name, contact, flags, isSelected } = rowProps(lead)
               return (
-                <tr key={lead._originalIndex} data-flip-id={wide ? `d-${lead._originalIndex}` : undefined} data-reveal-row={i < 8 ? '' : undefined} onClick={() => onOpen(lead)} className={clsx('cursor-pointer border-t border-line align-top bg-surface/0 hover:bg-primary-50/70 hover:shadow-[inset_3px_0_0_rgb(var(--p-500))] dark:hover:bg-primary-950/30', isSelected && 'bg-primary-50/60 dark:bg-primary-950/30')}>
-                  <td className="px-2 py-2.5"><SelectBox checked={isSelected} onChange={() => onToggleSelect(name)} label={`Select ${name}`} /></td>
+                <tr key={id} data-flip-id={wide ? `d-${id}` : undefined} data-reveal-row={i < 8 ? '' : undefined} onClick={() => onOpen(lead)} className={clsx('cursor-pointer border-t border-line align-top bg-surface/0 hover:bg-primary-50/70 hover:shadow-[inset_3px_0_0_rgb(var(--p-500))] dark:hover:bg-primary-950/30', isSelected && 'bg-primary-50/60 dark:bg-primary-950/30')}>
+                  <td className="px-2 py-2.5"><SelectBox checked={isSelected} onChange={() => onToggleSelect(id)} label={`Select ${name}`} /></td>
                   <td className="min-w-0 px-3 py-2.5">
                     <div className="flex items-start gap-3">
                       <CompanyLogo name={name} website={lead.url} size="h-10 w-10" className="mt-0.5" />
@@ -159,14 +170,14 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
                         <RowSignals signals={signalsOf(lead)} state={signalState} />
                         <Explanation text={lead.match_explanation} />
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                          <ExtLink href={lead.url}>Website</ExtLink>
+                          <ExtLink href={lead.url} className="break-all">{domainOf(lead.url) || 'Website'}</ExtLink>
                           <ExtLink href={lead.linkedin_url}>LinkedIn</ExtLink>
                           <FlagTags flags={flags} />
                         </div>
                       </div>
                     </div>
                   </td>
-                  <td className="min-w-0 px-3 py-2.5">
+                  {!companyOnly && <><td className="min-w-0 px-3 py-2.5">
                     {contact.name ? (
                       <>
                         <p className="break-words text-ink">{contact.name}</p>
@@ -175,11 +186,11 @@ export default function LeadsTable({ leads, selected, onToggleSelect, onToggleAl
                     ) : <Dash />}
                   </td>
                   <td className="min-w-0 px-3 py-2.5"><EmailCell lead={lead} /></td>
-                  <td className="px-3 py-2.5">{lead.company_origin === 'provided' ? 'Provided by user' : lead.qualification_status === 'needs_review'
-                    ? 'Needs review' : <ScoreBar value={matchScore(lead)} />}</td>
+                  </>}
+                  <td className="px-3 py-2.5"><Fit lead={lead} /></td>
                   <td className="px-3 py-2.5"><IntentCell lead={lead} /></td>
                   <td className="px-2 py-2.5" onClick={(e) => e.stopPropagation()}>
-                    <LeadActionsMenu name={name} flags={flags} onToggle={(kind) => onToggleFlag(name, kind)} leadIds={[lead._id || lead.id]} />
+                    <LeadActionsMenu name={name} flags={flags} onToggle={(kind) => onToggleFlag(id, kind)} leadIds={[id]} />
                   </td>
                 </tr>
               )

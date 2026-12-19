@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from app import usage
 from app.db.models import TABLES
 from app.db.users import get_user_serper_key
-from app.schemas.request_intake import RequestIntakeCreate
+from app.schemas.request_intake import RequestIntakeCreate, ResearchMode
 from app.services import llm, serper
 from app.services.auth import get_current_user
 from app.services.connections import require_connection
@@ -33,6 +33,8 @@ async def summary(current_user: dict = Depends(get_current_user)):
 
 
 class EstimateIn(BaseModel):
+    research_mode: ResearchMode = "standard"
+    direct: bool = False
     num_leads: int = Field(default=10, ge=1, le=200)
     icp_dimensions: Optional[dict[str, Any]] = None
 
@@ -41,7 +43,11 @@ class EstimateIn(BaseModel):
 async def estimate(body: EstimateIn, current_user: dict = Depends(get_current_user)):
     uid = str(current_user["_id"])
     connection = current_user.get("ai_connection") or {}
-    return usage.estimate_run(body.num_leads, body.icp_dimensions) | {
+    forecast = (
+        usage.estimate_direct(body.num_leads, body.research_mode)
+        if body.direct else usage.estimate_run(body.num_leads, body.icp_dimensions, body.research_mode)
+    )
+    return forecast | {
         "monthly_remaining": (await usage.get_summary(uid))["monthly_remaining"],
         "readiness": {
             "search_key_saved": bool(await get_user_serper_key(uid)),
@@ -133,7 +139,7 @@ async def sample_run(body: RequestIntakeCreate, current_user: dict = Depends(get
         for i in (data.get("organic") or [])
         if isinstance(i, dict) and isinstance(i.get("link"), str) and safe_link(i["link"])
     ][:SAMPLE_SIZE]
-    full = usage.estimate_run(body.num_leads or 10, body.icp_dimensions.model_dump())
+    full = usage.estimate_run(body.num_leads or 10, body.icp_dimensions.model_dump(), body.research_mode)
     measured = await usage.sample_usage(user_id, event_id)
     return {
         "query": queries[0],

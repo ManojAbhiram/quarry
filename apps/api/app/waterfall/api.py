@@ -45,6 +45,7 @@ async def delete_key(provider: str, user: dict = Depends(get_current_user)):
 
 class WaterfallIn(BaseModel):
     decision_maker_id: str | None = Field(None, max_length=128)
+    allow_fallback: bool = Field(False, strict=True)
 
 
 @router.post("/leads/{lead_id}/waterfall")
@@ -53,7 +54,10 @@ async def waterfall_lead(lead_id: str, body: WaterfallIn | None = None,
                          user: dict = Depends(get_current_user)):
     try:
         selected = decision_maker_id if decision_maker_id is not None else (body.decision_maker_id if body else None)
-        return await service.enrich_lead(_uid(user), lead_id, selected, user=user)
+        allow_fallback = bool(body and body.allow_fallback)
+        if allow_fallback and not selected:
+            raise HTTPException(422, "Fallback lookup requires one selected contact")
+        return await service.enrich_lead(_uid(user), lead_id, selected, user=user, allow_fallback=allow_fallback)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
 

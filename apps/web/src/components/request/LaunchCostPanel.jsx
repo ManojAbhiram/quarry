@@ -9,7 +9,7 @@ const usd = (n) => `$${Number(n || 0).toFixed(2)}`
  * Step 2 of the wizard: what the full run is estimated to cost, and an optional sample run
  * (one search, a few candidates) to check the ICP before committing.
  */
-export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload, sampleDisabled = false }) {
+export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload, sampleDisabled = false, researchMode = 'standard', direct = false }) {
   const [est, setEst] = useState(null)
   const [estError, setEstError] = useState(false)
   const [sample, setSample] = useState(null)
@@ -23,9 +23,10 @@ export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload,
   useEffect(() => {
     let live = true
     setEstError(false)
+    setEst(null)
     const t = setTimeout(() => {
       Promise.resolve()
-        .then(() => api.getUsageEstimate(numLeads, icpDimensions))
+        .then(() => api.getUsageEstimate(numLeads, icpDimensions, researchMode, direct))
         .then((d) => live && setEst(d))
         .catch(() => live && setEstError(true))
     }, 400)
@@ -33,7 +34,7 @@ export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload,
       live = false
       clearTimeout(t)
     }
-  }, [numLeads, icpDimensions])
+  }, [numLeads, icpDimensions, researchMode, direct])
 
   const runSample = async () => {
     if (sampling || sampleDisabled || needsSearchKey || needsAiModel) return
@@ -78,7 +79,8 @@ export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload,
         </div>
       )}
 
-      <div className="border-t border-line pt-4">
+      {direct && (needsSearchKey || needsAiModel) && <a className="text-sm font-semibold text-ink underline" href="/profile#api-connections">Finish provider setup before launching</a>}
+      {!direct && <div className="border-t border-line pt-4">
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="secondary" loading={sampling} disabled={sampleDisabled || needsSearchKey || needsAiModel} onClick={runSample}>
             {!sampling && <Beaker aria-hidden="true" className="h-4 w-4" />}
@@ -111,7 +113,7 @@ export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload,
             )}
           </div>
         )}
-      </div>
+      </div>}
     </section>
   )
 }

@@ -49,7 +49,7 @@ describe('LaunchCostPanel', () => {
     panel()
     expect(await screen.findByText('$0.70')).toBeInTheDocument()
     expect(screen.getByText('6 search queries, from 4 ICP criteria')).toBeInTheDocument()
-    expect(api.getUsageEstimate).toHaveBeenCalledWith(20, { a: 'x' })
+    expect(api.getUsageEstimate).toHaveBeenCalledWith(20, { a: 'x' }, 'standard', false)
   })
 
   it('says the estimate is unavailable but does not block launching', async () => {

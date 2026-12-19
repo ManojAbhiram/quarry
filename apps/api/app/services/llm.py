@@ -14,6 +14,7 @@ from app.services.connections import complete, ConnectionRequired, current_conne
 from app.schemas.leads import SearchQueryList
 from app.schemas.request_intake import ConsistencyCheckResponse, StructuredICP
 from app.core.config import settings
+from app.core.company_evidence import activity_evidence, site_identity, supports_identity, supports_current_employer
 from app.core.discovery_quality import match_score
 from app.core.utils import canonical_host, parse_employee_range
 from app.provenance import build_lead_provenance
@@ -422,6 +423,8 @@ async def generate_sales_queries(context: dict) -> list[str]:
         Optimize for searches likely to return:
 
         * company websites
+        * if required_activity is set, prioritize official pages describing what the business itself
+          manufactures or supplies, including product catalogues, factories and capabilities
         * manufacturers, distributors, service firms, or software companies that fit the profile
         * product pages
         * integration pages
@@ -872,7 +875,7 @@ def _supports_fact(field: str, value: str, excerpt: str) -> bool:
     normalized = _normalized_evidence(excerpt)
     if field == "founded_year" and not re.search(r"\b(?:founded|established|incorporated|since)\b", normalized):
         return False
-    if field == "location" and not re.search(r"\b(?:located|headquartered|office|address|based|location)\b", normalized):
+    if field == "location" and not re.search(r"\b(?:located|headquartered|headquarters|offices?|address|based|locations?|factory|plant|facility)\b", normalized):
         return False
     return bool(re.search(rf"(?<!\w){re.escape(_normalized_evidence(value))}(?!\w)", normalized))
 
@@ -898,6 +901,7 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
             "target_location": context.get("target_location"),
             "required_location": dimensions.get("required_location"),
             "required_industry": dimensions.get("required_industry"),
+            "required_activity": dimensions.get("required_activity"),
             "profile": context.get("ideal_lead_profile") or context.get("icp"),
         }.items()
         if value
@@ -905,9 +909,11 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
     provenance = {}
     for source in sources:
         for field, method in (("company_name", "organization_metadata"), ("contact_email", "mailto")):
-            value = (source.get("structured") or {}).get(field)
+            value = site_identity(source) if field == "company_name" else (source.get("structured") or {}).get(field)
             if not isinstance(value, str) or not value.strip() or field in row:
                 continue
+            if field == "company_name" and not (source.get("structured") or {}).get(field):
+                method = "page_title"
             row[field] = value[:280]
             provenance[field] = {
                 "source_url": source["url"], "evidence_status": "observed", "method": method, "evidence_text": value[:280],
@@ -921,6 +927,9 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
                 "company_name, description, location, industry, employee_size_estimate, and founded_year. "
                 "For each claimed fact, include evidence[field] = {page: page number, excerpt: verbatim passage}. "
                 "Select excerpts that make clear the fact applies to this company. Leave ambiguous fields null. "
+                "Do not substitute customers, suppliers or case studies for the site owner. "
+                "An industry served or an area shipped to is not the company's industry or office location. "
+                "A required activity must be performed by this company itself. "
                 "Do not infer headcount or extract people or personal contact details.\n"
                 + _fence("json", json.dumps({"target": criteria, "sources": compact}, ensure_ascii=False))
             ),
@@ -959,6 +968,8 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
             continue
         if not _supports_fact(field, value, excerpt):
             continue
+        if field == "company_name" and not supports_identity(value, sources[index], excerpt):
+            continue
         row[field] = value
         provenance[field] = {
             "source_url": sources[index]["url"], "evidence_status": "observed", "method": "page_scrape",
@@ -967,6 +978,21 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
     row["match_score"] = score
     if "company_name" in provenance:
         row.pop("qualification_reason")
+        activity = dimensions.get("required_activity")
+        if activity:
+            for source in compact:
+                excerpt = activity_evidence(activity, row["company_name"], source["text"])
+                if excerpt:
+                    provenance["activity"] = {
+                        "source_url": source["url"], "evidence_status": "observed", "method": "page_scrape",
+                        "value": activity, "evidence_text": excerpt,
+                    }
+                    break
+        facts = [row[field] for field in ("industry", "location") if field in row]
+        if "activity" in provenance:
+            facts.append(provenance["activity"]["evidence_text"])
+        if facts:
+            row["match_explanation"] = " · ".join(facts)
     else:
         row["company_name"] = page.get("title")
     row["provenance"] = build_lead_provenance({**row, "provenance": provenance})
@@ -1310,11 +1336,14 @@ def extract_explicit_decision_maker_roles_from_icp(ideal_lead_profile: str) -> l
         return []
 
     role_lines: list[str] = []
-    for raw_line in ideal_lead_profile.splitlines():
+    for position, raw_line in enumerate(ideal_lead_profile.strip().splitlines()):
         line = raw_line.strip()
+        if position == 0 and re.match(r"^decision makers?\s*:\s*\S", line, re.I):
+            role_lines.append(line)
+            break
         if not line:
             continue
-        if re.search(r"(decision maker|buyer title|target role|job title|persona|champion)", line, flags=re.I):
+        if re.search(r"(decision maker|buyer title|target role|job title|persona|champion|^roles?\s*:)", line, flags=re.I):
             role_lines.append(line)
 
     if not role_lines:
@@ -1419,6 +1448,8 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         title = normalize_evidence(dm["title"])
         if not name or not title or f" {name} " not in evidence or f" {title} " not in evidence:
             continue
+        if not supports_current_employer(company_name, dm["title"], source["title"], source["snippet"]):
+            continue
         company_phrase = re.escape(company)
         past_role = rf"(?:former|ex|previously) {re.escape(title)} (?:at|for) {company_phrase}\b"
         past_company = rf"(?:previously at|was at|left) {company_phrase}\b"
@@ -1434,7 +1465,7 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
             "name": str(dm["name"]).strip(),
             "title": str(dm["title"]).strip(),
             "linkedin_url": source["link"],
-            "snippet": str(dm.get("snippet", "")).strip() or None
+            "snippet": " ".join(part.strip() for part in (source["title"], source["snippet"]) if part)[:500]
         })
     return validated
 
@@ -1663,7 +1694,7 @@ Return ONLY a JSON object with these 6 keys.
     
     try:
         return StructuredICP.model_validate(res).model_dump(
-            exclude={"required_location", "required_industry", "search_country", "search_language"},
+            exclude={"required_location", "required_industry", "required_activity", "target_roles", "search_country", "search_language"},
         )
     except ValidationError:
         logger.warning("ICP generation returned a response that did not match the expected schema")

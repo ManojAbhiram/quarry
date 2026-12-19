@@ -31,6 +31,23 @@ describe('DirectCompanies', () => {
   })
   afterEach(() => vi.useRealTimers())
 
+  it('restores company inputs, roles, and mode without launching a copied draft', async () => {
+    Object.assign(leads.requests[0], {
+      status: 'Draft', input_companies: ['Acme', 'Globex'], target_roles: ['Director of Sales'], research_mode: 'deep',
+    })
+    setup()
+    expect(screen.getByRole('radio', { name: 'Deep' })).toBeChecked()
+    expect(screen.getByText('2 companies added')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Roles selected' })).toHaveTextContent('Director of Sales')
+    expect(api.launchDirectCompanies).not.toHaveBeenCalled()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Remove Globex' }))
+    await user.click(screen.getByRole('button', { name: /find decision makers/i }))
+    expect(api.launchDirectCompanies).toHaveBeenCalledWith({
+      title: 'My direct list', companies: ['Acme'], research_mode: 'deep', target_roles: ['Director of Sales'],
+    }, 'abc')
+  })
+
   it('adds companies from a comma list, skips duplicates, and removes one', async () => {
     const user = userEvent.setup()
     setup()
@@ -77,7 +94,7 @@ describe('DirectCompanies', () => {
     await user.type(screen.getByLabelText(/company names or domains/i), 'Acme{Enter}')
     await user.click(screen.getByRole('button', { name: /^\+?\s*Founder$/ }))
     await user.click(screen.getByRole('button', { name: /find decision makers/i }))
-    await waitFor(() => expect(api.launchDirectCompanies).toHaveBeenCalledWith({ title: 'My direct list', companies: ['Acme'], target_roles: ['Founder'] }, 'abc'))
+    await waitFor(() => expect(api.launchDirectCompanies).toHaveBeenCalledWith({ research_mode: 'standard', title: 'My direct list', companies: ['Acme'], target_roles: ['Founder'] }, 'abc'))
     expect(await screen.findByRole('heading', { name: 'Request launched' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /view requests/i }))
     expect(screen.getByText('Requests page')).toBeInTheDocument()

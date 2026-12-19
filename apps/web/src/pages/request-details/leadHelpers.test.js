@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { leadKey, matchScore, contactOf, filterLeads, toggleMembership, deriveRunState, pageSlice, PAGE_SIZE, defaultFilters } from './leadHelpers'
+import { bulkMark, indexLeads, leadKey, matchScore, contactOf, filterLeads, reviewLists, toggleMembership, deriveRunState, pageSlice, PAGE_SIZE, defaultFilters } from './leadHelpers'
 
 const lead = (over = {}) => ({ company_name: 'Acme', industry: 'Software', match_score: '80.0', ...over })
 const emptyLists = { saved: [], excluded: [], valid: [], invalid: [] }
@@ -27,6 +27,34 @@ describe('leadKey / matchScore / contactOf', () => {
 })
 
 describe('filterLeads', () => {
+  it('filters for named buyers and searches the other contacts too', () => {
+    const found = lead({ decision_makers: [{ name: 'First' }, { name: 'Second', title: 'VP Production' }] })
+    const missing = lead({ email: 'info@example.test' })
+    const filter = (filters) => filterLeads([found, missing], { ...defaultFilters, ...filters }, emptyLists, 'All')
+    expect(filter({ buyer: 'missing' })).toEqual([missing])
+    expect(filter({ buyer: 'found' })).toEqual([found])
+    expect(filter({ search: 'production' })).toEqual([found])
+  })
+
+  it('uses geographic names and ignores misleading URL substrings and data regions', () => {
+    const rows = [
+      lead({ location: 'Bengaluru, India', url: 'https://industry.example' }),
+      lead({ location: 'Boston, USA' }),
+      lead({ region: 'IN', url: 'https://india.example' }),
+    ]
+    const filtered = (geo) => filterLeads(rows, { ...defaultFilters, geo }, emptyLists, 'All')
+    expect(filtered('US')).toEqual([rows[1]])
+    expect(filtered('IN')).toEqual([rows[0]])
+    expect(filtered('Asia')).toEqual([rows[0]])
+    expect(filtered('Unknown')).toEqual([rows[2]])
+  })
+
+  it('uses the same domain signals as the badges', () => {
+    const row = lead({ url: 'https://www.acme.example' })
+    const watched = { 'acme.example': [{ kind: 'hiring' }] }
+    expect(filterLeads([row], { ...defaultFilters, signals: 'Hiring' }, emptyLists, 'All', watched)).toEqual([row])
+  })
+
   const leads = [
     lead({ company_name: 'Alpha', industry: 'Software', match_score: '60', location: 'Berlin, Germany', contact_name: 'Zed Quill' }),
     lead({ company_name: 'Beta', industry: 'Retail', match_score: '90', funding_stage: 'Seed', employee_size_estimate: '120' }),
@@ -61,9 +89,19 @@ describe('filterLeads', () => {
 })
 
 describe('toggleMembership', () => {
-  it('marking valid removes the company from the other lists', () => {
+  it('migrates only unique legacy names and never joins contacts by ambiguous name', () => {
+    const index = indexLeads([lead({ id: 'a' }), lead({ id: 'b' }), lead({ id: 'c', company_name: 'Beta' })])
+    const marks = reviewLists({ saved_companies: ['Acme', 'Beta', 'b', 'c'] }, index)
+    expect(marks.saved).toEqual(['c', 'b'])
+    expect(index.contactKey({ company_name: 'Acme' })).toBeNull()
+    expect(index.contactKey({ company_name: 'Beta', lead_id: 'a' })).toBe('a')
+    expect(index.contactKey({ company_name: 'Beta', lead_id: 'other' })).toBeNull()
+    expect(bulkMark(marks, ['b'], 'valid')).toMatchObject({ valid: ['b'], saved: ['c', 'b'] })
+  })
+
+  it('approval preserves bookmarks and clears conflicting review decisions', () => {
     const next = toggleMembership({ saved: ['A'], excluded: ['A'], valid: [], invalid: ['A'] }, 'A', 'valid')
-    expect(next).toEqual({ saved: [], excluded: [], valid: ['A'], invalid: [] })
+    expect(next).toEqual({ saved: ['A'], excluded: [], valid: ['A'], invalid: [] })
   })
 
   it('toggling an already valid company clears only that list', () => {

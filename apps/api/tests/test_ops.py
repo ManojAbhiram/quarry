@@ -62,10 +62,15 @@ async def test_status_distinguishes_due_jobs_from_scheduled_jobs_and_reports_spe
     await jobs.enqueue("test.due", {}, run_at=now - timedelta(minutes=2))
     await jobs.enqueue("test.later", {}, run_at=now + timedelta(days=1))
     await usage.begin_run("u1", "r1", {"search_calls": 2, "llm_calls": 3, "cost_usd": {"typical": 0.01}})
+    async with usage.tracked("u1", "r1"):
+        await usage.reserve("serper")
+        await usage.reserve("llm")
     status = database_status(tmp_path / "test.db")
     assert status["jobs_by_status"] == {"queued": 2}
     assert status["oldest_due_job_seconds"] >= 119
-    assert status["provider_usage_last_24h"] == {"estimated_cost_usd": 0.01, "serper_calls": 2, "llm_calls": 3}
+    assert status["provider_usage_last_24h"] == {
+        "estimated_cost_usd": usage.cost_of(1, 1), "serper_calls": 1, "llm_calls": 1,
+    }
 
 
 async def test_restore_reapplies_person_and_account_erasure_before_pending_work(db, tmp_path, monkeypatch):

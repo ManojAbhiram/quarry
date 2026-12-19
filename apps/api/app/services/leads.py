@@ -37,6 +37,7 @@ from app.db.leads import (
     count_enriched_leads_by_request,
     get_normalized_leads_for_request,
     get_pipeline_dispositions,
+    load_pipeline_companies,
     save_enriched_leads_to_db,
 )
 from app.db.requests import (
@@ -145,6 +146,8 @@ async def _attach_tech_stacks_to_leads(leads: list[dict]) -> list[dict]:
     
     except Exception as e:
         logger.warning("Error detecting/merging tech stacks & infra: %s", e, exc_info=True)
+        for lead in leads:
+            lead["_stage_failed"] = True
     
     # Ensure all leads have tech_stack and infrastructure fields
     for lead in leads:
@@ -348,12 +351,16 @@ async def _attach_linkedin_to_supplied_companies(leads: list[dict]) -> None:
             lead["linkedin_url"] = result
         elif isinstance(result, asyncio.CancelledError):
             raise result
+        elif isinstance(result, Exception):
+            lead["_stage_failed"] = True
 
 
 async def _fetch_company_website_fallback(company_name: str) -> str | None:
     """
     Search Google for the company's official website if it was missing from the scraper extraction.
     """
+    from app.core.company_evidence import names_match, site_identity
+
     if not company_name:
         return None
     cleaned = clean_company_name(company_name)
@@ -365,8 +372,14 @@ async def _fetch_company_website_fallback(company_name: str) -> str | None:
         data = await fetch_leads_from_serper(query)
         # Deduplicate using the restricted domain rules to ensure a high-quality link
         unique_results = _deduplicate_urls(data.get("organic", []))
-        if unique_results:
-            return unique_results[0].get("link") or unique_results[0].get("url")
+        candidates = list(dict.fromkeys(canonical_website(item["url"]) for item in unique_results))
+        for website in candidates[:3]:
+            async with asyncio.timeout(usage.remaining_seconds()):
+                _, data = await scrape_url_with_discovery(website, evidence=True, homepage_only=True)
+            for page in data.get("evidence_pages", []):
+                actual = site_identity(page)
+                if actual and canonical_host(page["url"]) == canonical_host(website) and names_match(actual, company_name):
+                    return website
     except (usage.BudgetExceeded, httpx.HTTPError):
         raise
     except Exception:
@@ -388,7 +401,9 @@ async def _scrape_and_extract(
         async with semaphore:
             try:
                 async with asyncio.timeout(usage.remaining_seconds()):
-                    _, structured = await scrape_url_with_discovery(url, homepage_first=True, evidence=True)
+                    _, structured = await scrape_url_with_discovery(
+                        url, homepage_first=True, evidence=True, preferred_url=item["url"],
+                    )
             except TimeoutError:
                 structured, failure = {}, "budget_exhausted"
         return {
@@ -429,6 +444,8 @@ async def _verify_lead_emails(enriched: list[dict]) -> None:
         results = await verify_emails_batch(emails, concurrency=8, config=cfg)
     except Exception as exc:
         logger.warning("Email verification batch failed: %s", exc)
+        for lead in to_verify:
+            lead["_stage_failed"] = True
         return
 
     for lead, res in zip(to_verify, results, strict=False):
@@ -455,11 +472,15 @@ async def _enrich_leads_with_decision_makers(
 
     # 1. Derive search roles from the campaign's ideal lead profile
     ideal_lead_profile = request_payload.get("ideal_lead_profile") or request_payload.get("icp") or ""
-    target_roles = await extract_target_outreach_roles(ideal_lead_profile)
+    structured_roles = (request_payload.get("icp_dimensions") or {}).get("target_roles") or []
+    target_roles = (request_payload.get("_target_roles")
+                    or [role.strip() for role in structured_roles if role.strip()]
+                    or await extract_target_outreach_roles(ideal_lead_profile))
     logger.info("Outreach target roles: %s", target_roles)
 
     if not target_roles:
         target_roles = ["CEO", "Founder", "Owner"]
+    request_payload["_target_roles"] = target_roles
 
     # Format the roles query part: e.g. ("CEO" OR "Founder" OR "CTO")
     roles_query_part = " OR ".join(f'"{r}"' for r in target_roles)
@@ -467,34 +488,6 @@ async def _enrich_leads_with_decision_makers(
 
     # Limit concurrency for decision-maker Serper calls
     semaphore = asyncio.Semaphore(10)
-
-    async def enrich_linkedin_posts(dm: dict, company_name: str) -> dict:
-        person_name = str(dm.get("name") or "").strip()
-        if not person_name:
-            return dm
-
-        query = (
-            f'site:linkedin.com/posts OR site:linkedin.com/feed/update '
-            f'"{person_name}" "{company_name}"'
-        )
-        try:
-            async with semaphore:
-                data = await fetch_leads_from_serper(query)
-            organic = data.get("organic", [])
-            summary = await summarize_linkedin_posts_from_serper(
-                organic,
-                person_name=person_name,
-                company_name=company_name,
-            )
-            dm["recent_activity_summary"] = summary.get("recent_activity_summary")
-            dm["recent_posts"] = summary.get("recent_posts") or []
-        except usage.BudgetExceeded:
-            raise
-        except Exception:
-            logger.warning("Optional public post summary failed request_id=%s", request_id)
-            dm.setdefault("recent_activity_summary", None)
-            dm.setdefault("recent_posts", [])
-        return dm
 
     async def _dm_search(query: str, company_name: str) -> list[dict]:
         async with semaphore:
@@ -521,19 +514,18 @@ async def _enrich_leads_with_decision_makers(
             dms = await _dm_search(query, company_name)
             logger.info("Found %d role-matched decision makers for '%s'", len(dms), company_name)
 
-            # Tier 2 — allow other leadership titles if the role search was empty.
+            # Search more broadly, retaining the same title and employer checks.
             if not dms:
                 broad_query = f'site:linkedin.com/in/ "{company_name}"'
                 logger.info("No role-matched DMs for '%s'; broadening search: %s", company_name, broad_query)
                 dms = await _dm_search(broad_query, company_name)
                 logger.info("Broadened search found %d decision makers for '%s'", len(dms), company_name)
 
-            if dms:
-                dms = list(await asyncio.gather(*(enrich_linkedin_posts(dm, company_name) for dm in dms)))
         except usage.BudgetExceeded:
             raise
         except Exception as exc:
             logger.warning("Failed to find decision-makers for '%s': %s", company_name, exc)
+            lead["_stage_failed"] = True
             dms = []
 
         lead["decision_makers"] = dms
@@ -549,18 +541,51 @@ async def _enrich_leads_with_decision_makers(
         except asyncio.TimeoutError:
             company = lead.get("company_name") or lead.get("title") or "unknown"
             logger.warning("DM enrichment timed out for '%s'", company)
+            lead["_stage_failed"] = True
             lead["decision_makers"] = []
             return lead
         except usage.BudgetExceeded:
-            raise
+            lead["_stage_failed"] = True
+            return lead
         except Exception as exc:
             company = lead.get("company_name") or lead.get("title") or "unknown"
             logger.warning("DM enrichment failed for '%s': %s", company, exc)
+            lead["_stage_failed"] = True
             lead["decision_makers"] = []
             return lead
 
     enriched = await asyncio.gather(*(_safe_find_dms(lead) for lead in enriched))
     return enriched
+
+
+async def _enrich_buyer_posts(batch: list[dict]) -> None:
+    """Run optional activity research only after the buyers have been saved."""
+    semaphore = asyncio.Semaphore(10)
+
+    async def enrich(lead: dict, dm: dict) -> None:
+        person_name = str(dm.get("name") or "").strip()
+        company_name = clean_company_name(lead.get("company_name") or lead.get("title") or "")
+        if not person_name or not company_name:
+            return
+        query = (
+            f'site:linkedin.com/posts OR site:linkedin.com/feed/update '
+            f'"{person_name}" "{company_name}"'
+        )
+        try:
+            async with semaphore, asyncio.timeout(120):
+                data = await fetch_leads_from_serper(query)
+                summary = await summarize_linkedin_posts_from_serper(
+                    data.get("organic", []), person_name=person_name, company_name=company_name,
+                )
+                dm["recent_activity_summary"] = summary.get("recent_activity_summary")
+                dm["recent_posts"] = summary.get("recent_posts") or []
+        except usage.BudgetExceeded:
+            lead["_stage_failed"] = True
+        except Exception:
+            lead["_stage_failed"] = True
+            logger.warning("Optional public post summary failed")
+
+    await asyncio.gather(*(enrich(lead, dm) for lead in batch for dm in lead.get("decision_makers") or []))
 
 
 # ── Top-level pipeline ────────────────────────────────────────────────────────
@@ -575,6 +600,8 @@ async def _complete_discovery_run(
     excluded: int,
     reasons: list[str],
     failure_reason: str | None = None,
+    research_mode: str | None = None,
+    enrichment: dict | None = None,
 ) -> None:
     if accepted and accepted >= requested:
         outcome = "complete"
@@ -594,6 +621,8 @@ async def _complete_discovery_run(
         "excluded": excluded,
         "reason_codes": list(dict.fromkeys(reasons)),
     }
+    if research_mode is not None:
+        summary.update(research_mode=research_mode, enrichment=enrichment)
     if outcome == "failed" and failure_reason is None:
         failure_reason = _RUN_FAILURE_MESSAGES[next(reason for reason in reasons if reason in _RUN_FAILURE_MESSAGES)]
     await update_request_status(
@@ -603,17 +632,79 @@ async def _complete_discovery_run(
     )
 
 
+async def _enrich_qualified(
+    request_id: str, payload: dict, companies: list[dict], reasons: list[str], *, direct: bool = False,
+) -> dict:
+    """Checkpoint completed work in small batches. Missing contacts and failed lookups are distinct outcomes."""
+    from app.services.company_enrichment import enrich_leads_with_market_signals
+
+    mode = payload.get("research_mode", "deep")
+    phases = {}
+    if mode != "quick":
+        phases["people"] = lambda batch: _enrich_leads_with_decision_makers(batch, payload, request_id)
+        if not direct:
+            phases["email"] = _verify_lead_emails
+    if mode == "deep":
+        phases["posts"] = _enrich_buyer_posts
+        if direct:
+            phases["company_profiles"] = _attach_linkedin_to_supplied_companies
+        else:
+            phases["technology"] = _attach_tech_stacks_to_leads
+            if settings.ENABLE_SIGNAL_ENRICHMENT:
+                phases["signals"] = enrich_leads_with_market_signals
+
+    for stage, run in phases.items():
+        candidates = [lead for lead in companies if stage not in lead.get("_completed_stages", [])]
+        if stage == "posts":
+            candidates = [lead for lead in candidates if "people" in lead.get("_completed_stages", [])]
+        if stage == "signals":
+            already_scanned = len(companies) - len(candidates)
+            candidates = candidates[:max(0, settings.SIGNAL_ENRICH_MAX_LEADS - already_scanned)]
+        for start in range(0, len(candidates), 10):
+            if "budget_exhausted" in reasons or usage.budget_exhausted() or not await request_exists(request_id):
+                break
+            batch = candidates[start:start + 10]
+            try:
+                with usage.stage(stage):
+                    await run(batch)
+            except usage.BudgetExceeded:
+                reasons.append("budget_exhausted")
+                break
+            except Exception:
+                logger.warning("Optional enrichment failed request_id=%s stage=%s", request_id, stage)
+                continue
+            if not await request_exists(request_id):
+                break
+            for lead in batch:
+                if not lead.pop("_stage_failed", False):
+                    lead.setdefault("_completed_stages", []).append(stage)
+            writes = batch
+            if stage == "posts":
+                writes = [{**lead, "_update_posts_only": True} for lead in batch]
+            elif stage != "people":
+                writes = [{**lead, "decision_makers": []} for lead in batch]
+            await save_enriched_leads_to_db(request_id, payload["user_id"], writes)
+
+    missing = [set(phases) - set(lead.get("_completed_stages", [])) for lead in companies]
+    pending = [stage for stage in phases if any(stage in stages for stages in missing)]
+    return {
+        "status": "not_requested" if not phases else "partial" if pending else "complete",
+        "completed": sum(not stages for stages in missing) if phases else 0,
+        "total": len(companies),
+        "pending_stages": pending,
+    }
+
+
 async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict]:
     """Discover and qualify unique companies before spending on deeper enrichment."""
     started = time.monotonic()
     target = max(1, int(request_payload.get("num_leads") or 10))
     user_id = str(request_payload.get("user_id", ""))
-    saved = await get_pipeline_dispositions(request_id, user_id)
-    saved_accepted = {host for host, disposition in saved.items() if disposition == "accepted"}
+    previous = await load_pipeline_companies(request_id, user_id)
+    saved_accepted = [lead for lead in previous if lead["qualification_status"] == "accepted"]
     accepted: dict[str, dict] = {}
-    review: dict[str, dict] = {}
     excluded: set[str] = set()
-    candidate_hosts = set(saved_accepted)
+    candidate_hosts = {canonical_host(lead["website"]) for lead in previous}
     classified_urls: set[str] = set()
     reasons: list[str] = []
     failure_reason = None
@@ -650,19 +741,40 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
             name for name in (extract_seller_name(icp_text), (request_payload.get("title") or "").lower().strip()) if name
         }
 
-        for round_number in range(2):
-            if len(saved_accepted) >= target:
+        adaptive = request_payload.get("research_mode") in {"quick", "standard"}
+        attempted: set[str] = set()
+        pending_queries: list[str] = []
+        rounds = 0
+        while len(saved_accepted) + len(accepted) < target:
+            if usage.budget_exhausted() or len(classified_urls) >= cap:
+                reasons.append("budget_exhausted")
                 break
-            query_payload = {**request_payload, "_extra_queries_round": 1} if round_number else request_payload
-            queries = await _generate_and_store_queries(request_id, query_payload)
-            if not queries:
-                reasons.append("invalid_model_output")
-                failure_reason = "Could not generate search queries. Check the selected AI model and your ideal customer profile."
-                break
+            if not pending_queries:
+                if rounds >= 2:
+                    break
+                query_payload = {**request_payload, "_extra_queries_round": 1} if rounds else request_payload
+                generated = await _generate_and_store_queries(request_id, query_payload)
+                rounds += 1
+                if not generated:
+                    reasons.append("invalid_model_output")
+                    failure_reason = "Could not generate search queries. Check the selected AI model and your ideal customer profile."
+                    break
+                for query in generated:
+                    key = " ".join(query.casefold().split())
+                    if key and (not adaptive or key not in attempted):
+                        pending_queries.append(query)
+                        attempted.add(key)
+                if not pending_queries:
+                    break
+            # Spend on another group only if the prior group fell short.
+            width = 3 if adaptive else len(pending_queries)
+            queries, pending_queries = pending_queries[:width], pending_queries[width:]
             with usage.stage("company_search"), search_location(dimensions.get("search_country"), dimensions.get("search_language")):
                 raw, errors = await _fetch_all_serper_results(queries)
             reasons.extend(errors)
             if not raw:
+                if pending_queries and not errors:
+                    continue
                 break
             standalone, directories = await classify(raw)
 
@@ -685,6 +797,7 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
                 if not unique:
                     continue
                 extracted = await _scrape_and_extract(unique, request_payload, request_id, user_id)
+                qualified_batch = []
                 for lead in extracted:
                     url = lead.get("website") or lead.get("source_url") or lead.get("page_url")
                     host = canonical_host(url)
@@ -711,46 +824,24 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
                     lead.update(qualification_status=disposition, qualification_reason=reason)
                     if disposition == "accepted":
                         accepted[host] = lead
-                        review.pop(host, None)
-                    elif disposition == "needs_review":
-                        review[host] = lead
-                    else:
+                    if disposition == "excluded":
                         excluded.add(host)
+                    else:
+                        qualified_batch.append(lead)
+                if not await request_exists(request_id):
+                    return []
+                await save_enriched_leads_to_db(request_id, user_id, qualified_batch)
             if len(saved_accepted) + len(accepted) >= target or reasons:
                 break
     except (LLMCompletionError, ConnectionRequired, usage.BudgetExceeded) as exc:
         reasons.append(discovery_failure_code(exc))
 
-    enriched = list(accepted.values())
+    enriched = [*saved_accepted, *accepted.values()]
     if not await request_exists(request_id):
         return []
-    # Save qualification before optional calls so a worker restart can retain this work.
-    await save_enriched_leads_to_db(request_id, user_id, [*enriched, *review.values()])
-    if enriched and "budget_exhausted" not in reasons:
-        phases = [
-            ("people", lambda: _enrich_leads_with_decision_makers(enriched, request_payload, request_id)),
-            ("email", lambda: _verify_lead_emails(enriched)),
-            ("technology", lambda: _attach_tech_stacks_to_leads(enriched)),
-        ]
-        from app.services.company_enrichment import enrich_leads_with_market_signals
-        phases.append(("signals", lambda: enrich_leads_with_market_signals(enriched)))
-        for stage, phase in phases:
-            if usage.budget_exhausted():
-                reasons.append("budget_exhausted")
-                break
-            try:
-                with usage.stage(stage):
-                    result = await phase()
-                if result is not None:
-                    enriched = result
-            except usage.BudgetExceeded:
-                reasons.append("budget_exhausted")
-                break
-            except Exception:
-                logger.warning("Optional enrichment failed request_id=%s stage=%s", request_id, stage)
-        if not await request_exists(request_id):
-            return []
-        await save_enriched_leads_to_db(request_id, user_id, enriched)
+    enrichment = await _enrich_qualified(request_id, request_payload, enriched, reasons)
+    if not await request_exists(request_id):
+        return []
 
     if usage.budget_exhausted():
         reasons.append("budget_exhausted")
@@ -759,47 +850,51 @@ async def run_lead_pipeline(request_id: str, request_payload: dict) -> list[dict
         request_id, started=started, requested=target, accepted=list(saved.values()).count("accepted"),
         needs_review=list(saved.values()).count("needs_review"), excluded=len(excluded - saved.keys()),
         reasons=reasons, failure_reason=failure_reason,
+        research_mode=request_payload.get("research_mode"), enrichment=enrichment,
     )
     return enriched
 
 
 async def _resolve_company(raw_company: str) -> dict | None:
-    """
-    Resolve a user-supplied company name or domain into a basic enriched-lead dict.
+    """Confirm the company on its own site before looking for employees."""
+    from app.core.company_evidence import site_identity
 
-    - If the input looks like a domain/URL, use it directly as the website.
-    - Otherwise, search Serper for the company's official website.
-    - Always attempt to resolve the official LinkedIn company page.
-
-    Returns a dict shaped like the entries produced by `_scrape_and_extract`
-    (company_name, website, source_url, linkedin_url, match_score) so the
-    existing decision-maker enrichment and save logic can be reused as-is.
-    Returns None if no usable website can be resolved.
-
-    Uses _RESOLVE_SEM to cap concurrency and prevent Serper 429 floods when
-    resolving large batches of companies simultaneously.
-    """
     raw = (raw_company or "").strip()
     if not raw:
         return None
 
     async with _RESOLVE_SEM:
         try:
-            looks_like_domain = bool(re.match(r"^(https?://)?[\w-]+(\.[\w-]+)+", raw)) and " " not in raw
+            looks_like_domain = bool(re.fullmatch(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?", raw, re.I))
 
             website: str | None = None
             company_name = raw
+            provided = {"evidence_status": "provided", "method": "user_input"}
+            provenance = {"company_name": provided}
+            confirmed = False
 
             if looks_like_domain:
                 website = canonical_website(raw)
-                host = canonical_host(raw)
-                # Derive a human-friendly name from the domain (e.g. "acme.com" → "Acme").
-                if host:
-                    company_name = host.split(".")[0].replace("-", " ").replace("_", " ").title()
+                company_name = canonical_host(website)
+                provenance = {"website": provided, "company_name": {"evidence_status": "unconfirmed"}}
+                async with asyncio.timeout(usage.remaining_seconds()):
+                    _, data = await scrape_url_with_discovery(website, evidence=True, homepage_only=True)
+                for page in data.get("evidence_pages", []):
+                    identity = site_identity(page)
+                    if identity and canonical_host(page["url"]) == canonical_host(website):
+                        company_name, confirmed = identity, True
+                        provenance["company_name"] = {
+                            "source_url": page["url"], "evidence_status": "observed", "evidence_text": identity,
+                            "method": "organization_metadata" if page["structured"].get("company_name") else "page_title",
+                        }
+                        break
             else:
                 website = await asyncio.wait_for(
                     _fetch_company_website_fallback(company_name), timeout=30
                 )
+                confirmed = bool(website)
+                if website:
+                    provenance["website"] = {"source_url": website, "evidence_status": "observed", "method": "site_identity"}
 
             if not website or str(website).lower() == "null":
                 logger.warning("Could not resolve a website for company '%s'", raw)
@@ -812,13 +907,9 @@ async def _resolve_company(raw_company: str) -> dict | None:
                 "source_url": canonical_website(website),
                 "match_score": None,
                 "company_origin": "provided",
-                "qualification_status": "accepted",
-                "provenance": {
-                    "company_name" if not looks_like_domain else "website": {
-                        "evidence_status": "provided",
-                        "method": "user_input",
-                    },
-                },
+                "qualification_status": "accepted" if confirmed else "needs_review",
+                "qualification_reason": None if confirmed else "identity_unconfirmed",
+                "provenance": provenance,
             }
         except (usage.BudgetExceeded, httpx.HTTPError):
             raise
@@ -835,6 +926,7 @@ async def run_direct_companies_pipeline(
     companies: list[str],
     target_roles: list[str],
     user_id: str,
+    research_mode: str = "standard",
 ) -> list[dict]:
     """
     Pipeline for the 'direct companies → decision makers' flow.
@@ -847,46 +939,50 @@ async def run_direct_companies_pipeline(
     started = time.monotonic()
     unique_companies = list({value.strip().casefold(): value.strip() for value in companies if value.strip()}.values())
     reasons = []
-    by_domain = {}
-
-    with usage.stage("company_resolution"):
-        resolved = await asyncio.gather(*(_resolve_company(value) for value in unique_companies), return_exceptions=True)
-    for result in resolved:
-        if isinstance(result, asyncio.CancelledError):
-            raise result
-        if isinstance(result, httpx.HTTPStatusError):
-            reasons.append(search_failure_code(result.response))
-        elif isinstance(result, Exception):
-            reasons.append(discovery_failure_code(result))
-        elif result and (host := canonical_host(result.get("website"))):
-            by_domain.setdefault(host, result)
-    enriched = list(by_domain.values())
+    saved = await load_pipeline_companies(request_id, user_id)
+    by_domain = {canonical_host(row["website"]): row for row in saved}
+    completed = {row.get("_input_index") for row in saved}
+    pending = [(idx, value) for idx, value in enumerate(unique_companies) if idx not in completed]
+    for start in range(0, len(pending), 10):
+        if usage.budget_exhausted():
+            break
+        batch = pending[start:start + 10]
+        with usage.stage("company_resolution"):
+            resolved = await asyncio.gather(*(_resolve_company(value) for _, value in batch), return_exceptions=True)
+        fresh = []
+        for (idx, _), result in zip(batch, resolved, strict=True):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, httpx.HTTPStatusError):
+                reasons.append(search_failure_code(result.response))
+            elif isinstance(result, Exception):
+                reasons.append(discovery_failure_code(result))
+            elif result and (host := canonical_host(result.get("website"))) and host not in by_domain:
+                result["_input_index"] = idx
+                by_domain[host] = result
+                fresh.append(result)
+        if not await request_exists(request_id):
+            return []
+        await save_enriched_leads_to_db(request_id, user_id, fresh)
+    enriched = [item for item in by_domain.values() if item.get("qualification_status") == "accepted"]
 
     roles = [role.strip() for role in (target_roles or []) if role and role.strip()]
     request_payload = {
         "ideal_lead_profile": f"Decision Makers: {', '.join(roles)}" if roles else "",
+        "_target_roles": roles,
         "user_id": user_id,
+        "research_mode": research_mode,
     }
-    if enriched and "budget_exhausted" not in reasons:
-        try:
-            with usage.stage("people"):
-                enriched = await _enrich_leads_with_decision_makers(enriched, request_payload, request_id)
-        except usage.BudgetExceeded:
-            reasons.append("budget_exhausted")
-        except Exception:
-            logger.warning("Optional contact lookup failed request_id=%s", request_id)
-    if enriched and "budget_exhausted" not in reasons and not usage.budget_exhausted():
-        with usage.stage("company_profiles"):
-            await _attach_linkedin_to_supplied_companies(enriched)
+    enrichment = await _enrich_qualified(request_id, request_payload, enriched, reasons, direct=True)
 
     if usage.budget_exhausted():
         reasons.append("budget_exhausted")
     if not await request_exists(request_id):
         return []
-    await save_enriched_leads_to_db(request_id, user_id, enriched)
     await _complete_discovery_run(
         request_id, started=started, requested=len(unique_companies), accepted=len(enriched),
-        needs_review=0, excluded=0, reasons=reasons,
+        needs_review=len(by_domain) - len(enriched), excluded=0, reasons=reasons,
+        research_mode=research_mode, enrichment=enrichment,
     )
     return enriched
 
@@ -898,11 +994,12 @@ async def run_direct_companies_background(
     target_roles: list[str],
     user_id: str,
     serper_api_key: str | None = None,
+    research_mode: str = "standard",
 ) -> None:
     try:
         require_connection()
         async with usage.tracked(user_id, request_id):
-            await run_direct_companies_pipeline(request_id, companies, target_roles, user_id)
+            await run_direct_companies_pipeline(request_id, companies, target_roles, user_id, research_mode)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1009,6 +1106,7 @@ async def retry_lead_enrichment(lead_id: str, user_id: str) -> dict:
 
     Returns {"lead_id", "enrichment_failed", "reason"}; a still-failing lead keeps its failure marker.
     """
+    from app.db.icp_profiles import get_icp_profile
     from app.db.leads import get_lead_for_user
 
     lead = await get_lead_for_user(lead_id, user_id)
@@ -1016,12 +1114,18 @@ async def retry_lead_enrichment(lead_id: str, user_id: str) -> dict:
         raise LookupError("Lead not found")
     request_id = lead.get("request_id") or ""
     req = await get_request_by_id(request_id, user_id) or {}
+    profile = await get_icp_profile(request_id) if req else None
+    dimensions = {
+        key: value for key, value in (profile or {}).items()
+        if key not in ("_id", "request_id", "generated_at", "created_at", "updated_at", "queries")
+    }
     context = {
         "business_type": req.get("business_type") or "",
         "target_location": req.get("target_location") or "",
         "ideal_lead_profile": req.get("ideal_lead_profile") or "",
         "title": req.get("title") or "",
-        "icp_dimensions": req.get("icp_dimensions") or {},
+        "icp_dimensions": dimensions or req.get("icp_dimensions") or {},
+        "research_mode": req.get("research_mode", "deep"),
     }
     item = {"url": lead.get("url") or "", "title": lead.get("title") or "", "snippet": lead.get("snippet") or ""}
     results = await _scrape_and_extract([item], context, request_id, user_id)
@@ -1050,7 +1154,7 @@ async def retry_lead_enrichment(lead_id: str, user_id: str) -> dict:
 async def _get_request_companies(request_id: str, request: dict) -> list[dict]:
     direct = request.get("request_type") == "direct_companies"
     leads = await get_normalized_leads_for_request(request_id, qualified_only=not direct, include_review=True)
-    roles = [] if direct else extract_explicit_decision_maker_roles_from_icp(request.get("ideal_lead_profile") or "")
+    roles = request.get("target_roles") or extract_explicit_decision_maker_roles_from_icp(request.get("ideal_lead_profile") or "")
     for lead in leads:
         if direct:
             lead["company_origin"] = lead.get("company_origin") or "provided"
@@ -1075,15 +1179,21 @@ async def get_leads_for_request(request_id: str, user_id) -> dict:
 
     leads = await _get_request_companies(request_id, doc)
     competitors: list[dict] = []
-    try:
-        comp_doc = await get_competitors(request_id, str(user_id))
-        competitors = comp_doc.get("competitors", []) or []
-    except Exception as exc:
-        logger.warning("Failed to load competitors for request %s: %s", request_id, exc)
+    if doc.get("research_mode", "deep") == "deep" and doc.get("request_type") != "direct_companies":
+        try:
+            comp_doc = await get_competitors(request_id, str(user_id))
+            competitors = comp_doc.get("competitors", []) or []
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+        except Exception as exc:
+            logger.warning("Failed to load competitors for request %s: %s", request_id, exc)
     return {
         "request_id": str(doc.get("_id")),
         "status": doc.get("status"),
         "failure_reason": doc.get("failure_reason"),
+        "time_taken": doc.get("time_taken"),
+        "usage": await usage.request_usage(str(user_id), request_id) if doc.get("research_mode") else None,
         **({"result_summary": doc["result_summary"]} if doc.get("result_summary") is not None else {}),
         "queries": doc.get("queries", []),
         "leads": leads,

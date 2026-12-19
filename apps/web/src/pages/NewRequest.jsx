@@ -9,6 +9,7 @@ import SourceTabs from '../components/request/SourceTabs'
 import AdditionalDetails from '../components/request/AdditionalDetails'
 import IcpCard from '../components/request/IcpCard'
 import StepTransition from '../components/request/StepTransition'
+import ResearchMode from '../components/request/ResearchMode'
 import LaunchCostPanel from '../components/request/LaunchCostPanel'
 import Reveal from '../components/motion/Reveal'
 import SearchKeyNotice, { useSearchKey } from './requests/SearchKeyNotice'
@@ -82,6 +83,13 @@ function RequestEditor({ requestId }) {
   const [errors, setErrors] = useState({})
   const [consistencyResult, setConsistencyResult] = useState(null)
   const userOverrodeStep = useRef(false)
+  const pendingSave = useRef(Promise.resolve())
+  const saveDraft = (payload) => {
+    const write = pendingSave.current.then(() => api.updateLeadRequest(requestId, payload))
+    // A later edit or launch carries its own full snapshot, even after a failed save.
+    pendingSave.current = write.catch(() => {})
+    return write
+  }
   const draftHydrated = useRef(false)
   const editedDraft = useRef(false)
   const [launched, setLaunched] = useState(false)
@@ -109,6 +117,7 @@ function RequestEditor({ requestId }) {
   })
 
   // ICP state
+  const [researchMode, setResearchMode] = useState('standard')
   const [generatedIntake, setGeneratedIntake] = useState(null)
   const [icpDimensions, setIcpDimensions] = useState({ firmographic: '', technographic: '', team_structure: '', buying_signals: '', compliance: '', deployment_pref: '' })
   const [editingCard, setEditingCard] = useState(null)
@@ -133,11 +142,14 @@ function RequestEditor({ requestId }) {
   useEffect(() => {
     if (!currentRequest || draftHydrated.current || editedDraft.current || generatedIntake?.requestId === requestId) return
     draftHydrated.current = true
+    setResearchMode(currentRequest.research_mode || 'standard')
     if (currentRequest.title) {
       const name = currentRequest.title.endsWith(' Lead Request') ? currentRequest.title.slice(0, -13) : currentRequest.title
       setProductName((prev) => prev || name)
     }
-    if (currentRequest.description) setDescription((prev) => prev || currentRequest.description)
+    if (currentRequest.product_intake?.product_description || currentRequest.description) {
+      setDescription((prev) => prev || currentRequest.product_intake?.product_description || currentRequest.description)
+    }
     if (currentRequest.product_intake) {
       const pi = currentRequest.product_intake
       if (pi.product_name) setProductName((prev) => prev || pi.product_name)
@@ -151,7 +163,7 @@ function RequestEditor({ requestId }) {
         existingCompetitors: pi.existing_competitors || d.existingCompetitors,
         dealSizeAcv: pi.deal_size_acv || d.dealSizeAcv,
         targetGeographies: pi.target_geographies ? (typeof pi.target_geographies === 'string' ? pi.target_geographies.split(', ') : pi.target_geographies) : d.targetGeographies,
-        productDescription: pi.product_description || d.productDescription,
+        productDescription: '',
       }))
     } else {
       setDetails((d) => ({
@@ -160,7 +172,7 @@ function RequestEditor({ requestId }) {
         oneLiner: currentRequest.description || d.oneLiner,
         dealSizeAcv: currentRequest.target_team_size || d.dealSizeAcv,
         targetGeographies: currentRequest.target_location ? currentRequest.target_location.split(', ') : d.targetGeographies,
-        productDescription: currentRequest.description || d.productDescription,
+        productDescription: '',
       }))
     }
     if (currentRequest.icp_dimensions) {
@@ -183,7 +195,7 @@ function RequestEditor({ requestId }) {
     current_customers: details.currentCustomers || source.current_customers || null,
     existing_competitors: details.existingCompetitors || source.existing_competitors || '',
     deal_size_acv: details.dealSizeAcv || source.deal_size_acv || '',
-    target_geographies: (details.targetGeographies || []).join(', ') || 'India',
+    target_geographies: (details.targetGeographies || []).join(', '),
     request_goal: 'net-new pipeline',
     product_description: [...new Set([
       description.trim(), details.productDescription, source.product_description || source.one_liner,
@@ -196,7 +208,10 @@ function RequestEditor({ requestId }) {
   const reviewedIntake = generatedIntake && generatedIntake.requestId === requestId
     ? generatedIntake.payload
     : currentRequest?.product_intake
-  const buildReviewedIntake = () => ({ ...buildIntake(), ...reviewedIntake, num_leads: leadsValid ? leadsCount : 10 })
+  const buildReviewedIntake = () => step === 1
+    ? { ...reviewedIntake, ...buildIntake() }
+    : { ...buildIntake(), ...reviewedIntake, num_leads: leadsValid ? leadsCount : 10 }
+  const launchCriteria = researchMode === 'quick' ? { ...icpDimensions, target_roles: [] } : icpDimensions
   const validSearchLocale = ['search_country', 'search_language'].every((field) => (
     !icpDimensions[field] || /^[a-z]{2}$/i.test(icpDimensions[field])
   ))
@@ -205,7 +220,8 @@ function RequestEditor({ requestId }) {
     if (!requestId || saving) return
     setSaving(true)
     try {
-      await api.updateLeadRequest(requestId, {
+      await saveDraft({
+        research_mode: researchMode,
         product_intake: buildReviewedIntake(),
         icp_dimensions: icpDimensions,
         status: 'Draft',
@@ -220,10 +236,9 @@ function RequestEditor({ requestId }) {
   }
 
   // Saves ICP changes made on step 2 in the background; tells the user if it did not work.
-  const autoSaveIcp = (icp) => {
-    if (!requestId) return
-    api
-      .updateLeadRequest(requestId, { icp_dimensions: icp, status: 'Draft' })
+  const autoSaveIcp = (icp, mode = researchMode) => {
+    if (!requestId || submitting) return
+    saveDraft({ icp_dimensions: icp, research_mode: mode, status: 'Draft' })
       .then(refreshRequests)
       .catch((err) => toast.push({ type: 'error', message: `Your change is on this page but was not saved: ${errorText(err, 'unknown error')}` }))
   }
@@ -307,7 +322,7 @@ function RequestEditor({ requestId }) {
 
       if (requestId) {
         try {
-          await api.updateLeadRequest(requestId, { product_intake: payload, icp_dimensions: icp, status: 'Draft' })
+          await saveDraft({ product_intake: payload, icp_dimensions: icp, status: 'Draft' })
           await refreshRequests()
         } catch (saveErr) {
           toast.push({ type: 'error', message: `The ICP was generated but the draft was not saved: ${errorText(saveErr, 'unknown error')}` })
@@ -369,7 +384,8 @@ function RequestEditor({ requestId }) {
     setSubmitting(true)
     setErrors({})
     try {
-      await api.createRequest({ product_intake: buildReviewedIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 }, requestId)
+      await pendingSave.current
+      await api.createRequest({ research_mode: researchMode, product_intake: buildReviewedIntake(), icp_dimensions: launchCriteria, num_leads: leadsValid ? leadsCount : 10 }, requestId)
       await refreshRequests()
       setLaunched(true)
     } catch (err) {
@@ -484,7 +500,7 @@ function RequestEditor({ requestId }) {
                 <PageHeader
                   className="mb-0"
                   title="ICP definition"
-                  description="Review the Ideal Customer Profile Quarry generated. Each card is one dimension of your target market; edit any of them to sharpen the match."
+                  description="Choose how far to research each company, then check the buyer profile and cost estimate."
                 />
 
                 <SearchKeyNotice state={searchKey} />
@@ -546,7 +562,12 @@ function RequestEditor({ requestId }) {
                   </div>
                 )}
 
-                <fieldset className="grid gap-3 rounded-lg border border-line p-4 sm:grid-cols-2">
+                <ResearchMode value={researchMode} disabled={busy} onChange={(mode) => {
+                  setResearchMode(mode)
+                  autoSaveIcp(icpDimensions, mode)
+                }} />
+
+                <fieldset disabled={submitting} className="grid gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-2">
                   <legend className="px-1 text-sm font-semibold text-ink">Required company criteria</legend>
                   <p className="text-sm text-muted sm:col-span-2">Leave a field empty to treat that criterion as a preference.</p>
                   {[
@@ -557,6 +578,27 @@ function RequestEditor({ requestId }) {
                       onChange={(event) => setIcpDimensions({ ...icpDimensions, [key]: event.target.value })}
                       onBlur={() => autoSaveIcp(icpDimensions)} />
                   ))}
+                  <label className="flex flex-col gap-1 text-sm font-semibold text-ink sm:col-span-2">
+                    Required business activity
+                    <select className="h-11 rounded-lg border border-line bg-surface px-3 font-normal" value={icpDimensions.required_activity || ''}
+                      onChange={(event) => {
+                        const next = { ...icpDimensions, required_activity: event.target.value || null }
+                        setIcpDimensions(next)
+                        autoSaveIcp(next)
+                      }}>
+                      <option value="">Any activity</option>
+                      <option value="manufacturer">Manufacturer</option>
+                      <option value="supplier">Supplier</option>
+                    </select>
+                    <span className="text-xs font-normal text-muted">Companies without evidence for a required fact will need review.</span>
+                  </label>
+                  {researchMode !== 'quick' && <Field key={requestId} className="sm:col-span-2" label="Target buyer roles"
+                    hint="Enter up to five titles separated by commas. Leave blank to use the buyer profile."
+                    placeholder="Head of Procurement, Head of Purchasing"
+                    defaultValue={icpDimensions.target_roles?.join(', ') || ''}
+                    onChange={(event) => setIcpDimensions({ ...icpDimensions, target_roles: event.target.value.split(',').map((v) => v.trim()).filter(Boolean) })}
+                    onBlur={() => autoSaveIcp(icpDimensions)} />}
+                  {researchMode !== 'quick' && icpDimensions.target_roles?.length > 5 && <p role="alert" className="text-sm text-bad sm:col-span-2">Choose at most five target roles.</p>}
                   {[
                     ['search_country', 'Search country code', 'For example, IN or GB'],
                     ['search_language', 'Search language code', 'For example, en or hi'],
@@ -569,10 +611,11 @@ function RequestEditor({ requestId }) {
                 </fieldset>
 
                 <LaunchCostPanel
+                  researchMode={researchMode}
                   numLeads={leadsValid ? leadsCount : 10}
                   icpDimensions={icpDimensions}
-                  sampleDisabled={!validSearchLocale}
-                  buildPayload={() => ({ product_intake: buildReviewedIntake(), icp_dimensions: icpDimensions, num_leads: leadsValid ? leadsCount : 10 })}
+                  sampleDisabled={!validSearchLocale || launchCriteria.target_roles?.length > 5}
+                  buildPayload={() => ({ research_mode: researchMode, product_intake: buildReviewedIntake(), icp_dimensions: launchCriteria, num_leads: leadsValid ? leadsCount : 10 })}
                 />
 
                 <Reveal className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -637,7 +680,7 @@ function RequestEditor({ requestId }) {
                   {!loading && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
                 </Button>
               ) : (
-                <Button id="launch-request-btn" loading={submitting} disabled={!validSearchLocale || (busy && !submitting)} onClick={handleLockAndLaunch}>
+                <Button id="launch-request-btn" loading={submitting} disabled={!validSearchLocale || launchCriteria.target_roles?.length > 5 || (busy && !submitting)} onClick={handleLockAndLaunch}>
                   {submitting ? 'Launching…' : 'Find matching companies'}
                   {!submitting && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
                 </Button>

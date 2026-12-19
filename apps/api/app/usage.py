@@ -1,6 +1,7 @@
 """Estimates and durable provider-call reservations for research runs."""
 from __future__ import annotations
 
+import json
 import math
 import os
 from contextlib import asynccontextmanager, contextmanager
@@ -22,6 +23,43 @@ LLM_USD_PER_CALL = float(os.getenv("LLM_USD_PER_CALL", "0.002"))
 
 _events = TABLES["usage_events"]
 _MONTHLY_KIND = "monthly_budget"
+
+
+def _load_rates(variable: str, fields: tuple[str, ...]) -> dict:
+    """Validate operator-provided rates once. Never infer a price from a model name."""
+    try:
+        raw = json.loads(os.getenv(variable) or "{}")
+        if not isinstance(raw, dict):
+            raise ValueError
+        for entry in raw.values():
+            if not isinstance(entry, dict):
+                raise ValueError
+            for field_name in fields:
+                price = entry[field_name]
+                if type(price) not in (int, float) or not math.isfinite(price) or price < 0:
+                    raise ValueError
+        return raw
+    except (ValueError, KeyError, OverflowError):
+        logger.warning("Ignoring invalid %s. Check the billing configuration.", variable)
+        return {}
+
+
+MODEL_RATES = _load_rates("MODEL_USD_PER_MILLION", ("input", "output"))
+FINDER_RATES = _load_rates("FINDER_USD_PER_LOOKUP", ("hit", "miss"))
+
+
+async def record_finder(user_id: str, provider: str, *, hit: bool) -> None:
+    """Record a provider response without attaching the person or address to usage."""
+    result = "hit" if hit else "miss"
+    rate = FINDER_RATES.get(provider)
+    try:
+        await _events.insert({
+            "user_id": str(user_id), "kind": "finder", "created_at": datetime.utcnow(),
+            "cost_usd": rate[result] if rate else 0, "cost_is_estimate": True,
+            "unpriced": rate is None, "providers": {provider: {"attempted": 1, result: 1}},
+        })
+    except Exception:
+        logger.warning("Could not record finder usage for %s", provider)
 
 
 class BudgetExceeded(RuntimeError):
@@ -53,22 +91,20 @@ def icp_size(icp_dimensions: Mapping[str, Any] | None) -> int:
     return total
 
 
-def estimate_run(num_leads: int, icp_dimensions: Mapping[str, Any] | None = None) -> dict:
-    """A launch estimate from the number of leads wanted and the size of the ICP.
-
-    Assumptions (shown to the user): a richer ICP means more search queries; about 3 candidate pages are scraped per
-    lead wanted (many are filtered out); each enriched lead costs about 9 searches (firmographics, funding and job
-    signals, decision-maker lookup, posts) and 5 LLM calls. `low`/`high` bracket the typical figure.
-    """
+def estimate_run(num_leads: int, icp_dimensions: Mapping[str, Any] | None = None,
+                 research_mode: str = "standard") -> dict:
+    """Approximate search and model calls for discovery plus the selected follow-up stages."""
     n = max(1, int(10 if num_leads is None else num_leads))
     size = icp_size(icp_dimensions)
     queries = min(20, max(6, 6 + size // 2))
     candidates = n * 3
-    search = queries + n * 9
-    llm = 2 + math.ceil(candidates / 20) + candidates + n * 5
+    searches_each, models_each = {"quick": (0, 0), "standard": (2, 2), "deep": (9, 5)}[research_mode]
+    search = queries + n * searches_each
+    llm = 2 + math.ceil(candidates / 20) + candidates + n * models_each
     typical = cost_of(search, llm)
     return {
         "num_leads": n,
+        "research_mode": research_mode,
         "icp_size": size,
         "search_calls": search,
         "llm_calls": llm,
@@ -77,22 +113,23 @@ def estimate_run(num_leads: int, icp_dimensions: Mapping[str, Any] | None = None
         "assumptions": [
             f"{queries} search queries, from {size} ICP criteria",
             f"about {candidates} candidate pages scraped for {n} leads wanted",
-            "about 9 searches and 5 language-model calls per enriched lead",
+            f"about {searches_each} extra searches and {models_each} extra model calls per qualified company",
             f"prices: ${SERPER_USD_PER_CALL:g} per search, ${LLM_USD_PER_CALL:g} per model call (estimates)",
         ],
     }
 
 
-def estimate_direct(num_companies: int) -> dict:
-    """Direct-companies flow: no discovery, just decision-maker lookups (about 4 searches and 2 model calls each)."""
+def estimate_direct(num_companies: int, research_mode: str = "standard") -> dict:
+    """Approximate company resolution, optional people lookup and profile searches."""
     n = max(1, int(num_companies or 1))
-    search, llm = n * 4, n * 2
+    searches_each, models_each = {"quick": (1, 0), "standard": (4, 2), "deep": (6, 4)}[research_mode]
+    search, llm = n * searches_each, n * models_each
     typical = cost_of(search, llm)
     return {
-        "num_leads": n, "icp_size": 0, "search_calls": search, "llm_calls": llm,
+        "num_leads": n, "research_mode": research_mode, "icp_size": 0, "search_calls": search, "llm_calls": llm,
         "limits": limits(),
         "cost_usd": {"low": round(typical * 0.6, 3), "typical": round(typical, 3), "high": round(typical * 1.5, 3)},
-        "assumptions": [f"{n} companies, about 4 searches and 2 model calls each"],
+        "assumptions": [f"{n} companies, about {searches_each} searches and {models_each} model calls each"],
     }
 
 
@@ -162,7 +199,7 @@ async def begin_run(user_id: str, request_id: str, estimate: dict | None = None)
             await _events.insert({
                 **match, "serper_calls": est.get("search_calls", 0), "llm_calls": est.get("llm_calls", 0),
                 "cost_usd": (est.get("cost_usd") or {}).get("typical", 0.0),
-                "estimated": True, "created_at": datetime.utcnow(),
+                "estimated": True, "forecast_usd": (est.get("cost_usd") or {}).get("typical"), "created_at": datetime.utcnow(),
             }, session=session)
 
 
@@ -210,7 +247,9 @@ def _meter(data: dict, provider: str, field: str, amount: int, model: str | None
 
 def _apply_attempts(row: UsageEvent, data: dict, attempts: dict) -> None:
     search, llm = attempts.get("serper", 0), attempts.get("llm", 0)
-    row.cost_usd = cost_of(search, llm)
+    priced = data.get("priced_model_calls", 0)
+    row.cost_usd = round(search * SERPER_USD_PER_CALL + max(0, llm - priced) * LLM_USD_PER_CALL
+                         + data.get("token_cost_usd", 0.0), 8)
     row.data = {**data, "attempts": attempts, "serper_calls": search, "llm_calls": llm,
                 "estimated": False, "cost_is_estimate": True}
 
@@ -270,7 +309,16 @@ async def _record(kind: str, measurements: dict[str, int], *, provider: str | No
                 data = row.data or {}
                 for name, value in measurements.items():
                     data = _meter(data, provider or kind, name, value, model)
-                row.data = data
+                rates = MODEL_RATES.get(f"{provider}/{model}") if kind == "llm" else None
+                if rates and "input_tokens" in measurements and "output_tokens" in measurements:
+                    # Snapshot this call's estimate so later rate changes cannot reprice old tokens.
+                    cost = (measurements["input_tokens"] * rates["input"]
+                            + measurements["output_tokens"] * rates["output"]) / 1_000_000
+                    data["token_cost_usd"] = data.get("token_cost_usd", 0.0) + cost
+                    data["priced_model_calls"] = data.get("priced_model_calls", 0) + 1
+                    _apply_attempts(row, data, data["attempts"])
+                else:
+                    row.data = data
     except Exception:  # noqa: BLE001 - accounting after provider success must not turn a result into a retry
         logger.warning("Could not update provider usage for request %s", tracker.request_id)
 
@@ -357,6 +405,17 @@ def _next_month(start: datetime) -> datetime:
     return datetime(start.year + (start.month == 12), start.month % 12 + 1, 1)
 
 
+async def request_usage(user_id: str, request_id: str) -> dict | None:
+    """Expose just the owner's pipeline totals, excluding unrelated actions and lookups."""
+    row = await _events.get(user_id=str(user_id), request_id=str(request_id), kind="run")
+    if not row or row.get("estimated"):
+        return None
+    return {
+        "search_calls": row.get("serper_calls", 0), "model_calls": row.get("llm_calls", 0),
+        "estimated_cost_usd": row.get("cost_usd"), "forecast_usd": row.get("forecast_usd"),
+    }
+
+
 async def get_summary(user_id: str, now: datetime | None = None) -> dict:
     start = _month_start(now)
     rows = await _events.find(UsageEvent.user_id == str(user_id), UsageEvent.created_at >= start)
@@ -366,19 +425,25 @@ async def get_summary(user_id: str, now: datetime | None = None) -> dict:
     monthly_limits = _monthly_limits()
     remaining = {kind: max(0, cap - (month.get("attempts") or {}).get(kind, 0)) if cap else None
                  for kind, cap in monthly_limits.items()}
-    cost = round(sum(float(r.get("cost_usd") or 0) for r in rows), 4)
-    recent = sorted(rows, key=lambda r: r.get("created_at") or datetime.min, reverse=True)[:10]
+    # A queued launch may be cancelled before its first call. Only count reservations as usage.
+    measured = [r for r in rows if not r.get("estimated")]
+    cost = round(sum(float(r.get("cost_usd") or 0) for r in measured), 4)
+    recent = sorted(measured, key=lambda r: r.get("created_at") or datetime.min, reverse=True)[:10]
     return {
         "period_start": start.isoformat(), "period_end": _next_month(start).isoformat(),
         "runs": len(runs), "samples": sum(1 for r in rows if r.get("kind") == "sample"),
-        "search_calls": sum(int(r.get("serper_calls") or 0) for r in rows),
-        "llm_calls": sum(int(r.get("llm_calls") or 0) for r in rows),
+        "search_calls": sum(int(r.get("serper_calls") or 0) for r in measured),
+        "llm_calls": sum(int(r.get("llm_calls") or 0) for r in measured),
         "cost_usd": cost,
+        "priced_model_calls": sum(r.get("priced_model_calls", 0) for r in measured),
+        "finder_calls": sum(r.get("kind") == "finder" for r in measured),
+        "unpriced_finder_calls": sum(bool(r.get("unpriced")) for r in measured if r.get("kind") == "finder"),
         "monthly_remaining": remaining,
         "recent": [
             {"kind": r.get("kind"), "request_id": r.get("request_id"), "search_calls": r.get("serper_calls") or 0,
              "llm_calls": r.get("llm_calls") or 0, "cost_usd": r.get("cost_usd") or 0, "estimated": bool(r.get("estimated")),
              "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+             "forecast_usd": r.get("forecast_usd"), "unpriced": bool(r.get("unpriced")),
              "providers": r.get("providers") or {}}
             for r in recent
         ],

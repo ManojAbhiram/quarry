@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { SearchX } from 'lucide-react'
 import { useLeads } from '../context/LeadContext'
@@ -6,7 +6,7 @@ import { api } from '../api'
 import { extractPersonaOptions } from '../utils/decisionMakers'
 import { EmptyState, ErrorState, Skeleton, useToast } from '../components/kit'
 import { normalizeCompetitor } from './request-details/competitors'
-import { bulkMark, deriveRunState, leadKey, toggleMembership } from './request-details/leadHelpers'
+import { bulkMark, deriveRunState, indexLeads, leadKey, reviewLists, toggleMembership } from './request-details/leadHelpers'
 import Reveal from '../components/motion/Reveal'
 import { TabBar } from './request-details/ui'
 import RunHeader, { RunBanner } from './request-details/RunHeader'
@@ -40,6 +40,10 @@ function PageSkeleton() {
 
 export default function RequestDetails() {
   const { id } = useParams()
+  return <RunResults key={id} id={id} />
+}
+
+function RunResults({ id }) {
   const navigate = useNavigate()
   const toast = useToast()
   const { requests, getResults, refreshRequests, globalSearchQuery } = useLeads()
@@ -50,13 +54,17 @@ export default function RequestDetails() {
   const [competitorsData, setCompetitorsData] = useState([])
   const [activeTab, setActiveTab] = useState('companies')
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const [openIndex, setOpenIndex] = useState(null)
+  const [openKey, setOpenKey] = useState(null)
+  const closeLead = useCallback(() => setOpenKey(null), [])
 
-  const [lists, setLists] = useState({ saved: [], excluded: [], valid: [], invalid: [] })
-  const [manualAdds, setManualAdds] = useState([])
+  const [localReview, setLocalReview] = useState(null)
+  const writeQueue = useRef(Promise.resolve())
+  const confirmed = useRef(null)
+  const writeVersion = useRef(0)
+  const openingDraft = useRef(false)
 
   const [dmCompany, setDmCompany] = useState(null)
-  const [dmDataMap, setDmDataMap] = useState({})
+  const [contacts, setContacts] = useState([])
   const [dmLoading, setDmLoading] = useState(false)
   const [dmError, setDmError] = useState(null)
 
@@ -65,26 +73,33 @@ export default function RequestDetails() {
   const personaOptions = useMemo(() => extractPersonaOptions(currentRequest?.icp_dimensions), [currentRequest?.icp_dimensions])
 
   const leads = useMemo(() => (data?.leads || []).map((lead, i) => ({ ...lead, _originalIndex: i })), [data])
+  const index = useMemo(() => indexLeads(leads), [leads])
+  const review = localReview ?? currentRequest
+  const lists = useMemo(() => reviewLists(review, index), [review, index])
+  const manualAdds = review?.manual_adds || []
+  const dmDataMap = useMemo(() => {
+    const grouped = Object.create(null)
+    for (const contact of contacts) {
+      const key = index.contactKey(contact)
+      if (!key) continue
+      if (!grouped[key]) grouped[key] = []
+      grouped[key].push(contact)
+    }
+    return grouped
+  }, [contacts, index])
   const runRequest = {
     ...currentRequest,
     status: data?.status || currentRequest?.status,
+    usage: data?.usage,
+    time_taken: data?.time_taken,
     result_summary: data?.result_summary ?? currentRequest?.result_summary,
     failure_reason: data?.failure_reason ?? currentRequest?.failure_reason,
   }
   const runState = runRequest.result_summary?.outcome || deriveRunState(runRequest.status, leads.length)
   const running = runState === 'running'
-
-  // Keep the list marks in step with the server copy of the request.
-  useEffect(() => {
-    if (!currentRequest) return
-    setLists({
-      saved: currentRequest.saved_companies || [],
-      excluded: currentRequest.excluded_companies || [],
-      valid: currentRequest.valid_leads || [],
-      invalid: currentRequest.invalid_leads || [],
-    })
-    setManualAdds(currentRequest.manual_adds || [])
-  }, [currentRequest])
+  const mode = runRequest.result_summary?.research_mode || currentRequest?.research_mode
+  const companyOnly = mode === 'quick'
+  const showCompetitors = !isDirect && (mode === 'deep' || (!mode && competitorsData.length > 0))
 
   const load = useCallback(async () => {
     if (!id) return
@@ -135,7 +150,7 @@ export default function RequestDetails() {
 
   // Competitors run in the background and can finish after the page loads: poll until they arrive.
   useEffect(() => {
-    if (!id || isDirect) return undefined
+    if (!id || isDirect || mode !== 'deep') return undefined
     if (competitorsData.length > 0) return undefined
     if (currentRequest?.status?.toLowerCase() === 'failed') return undefined
 
@@ -167,7 +182,7 @@ export default function RequestDetails() {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [id, isDirect, currentRequest?.status, competitorsData.length])
+  }, [id, isDirect, mode, currentRequest?.status, competitorsData.length])
 
   const fetchDecisionMakers = useCallback(async () => {
     if (!id) return
@@ -175,13 +190,7 @@ export default function RequestDetails() {
     setDmError(null)
     try {
       const result = await api.getDecisionMakers(id)
-      const grouped = {}
-      for (const dm of result.decision_makers || []) {
-        const key = dm.company_name || 'Unknown'
-        if (!grouped[key]) grouped[key] = []
-        grouped[key].push(dm)
-      }
-      setDmDataMap(grouped)
+      setContacts(result.decision_makers || [])
     } catch (err) {
       console.error('Failed to fetch decision makers:', err)
       setDmError(err?.isNetworkError ? "Can't reach Quarry. Check your connection and try again." : 'The contacts could not be loaded.')
@@ -192,33 +201,53 @@ export default function RequestDetails() {
 
   const showDecisionMakers = (company) => {
     if (company) setDmCompany(company)
-    setOpenIndex(null)
+    closeLead()
     setActiveTab('decision_makers')
     fetchDecisionMakers()
   }
 
-  const saveLists = async (nextLists, nextManual) => {
-    const previous = { lists, manualAdds }
-    setLists(nextLists)
-    setManualAdds(nextManual)
-    try {
-      await api.updateRequestLists(id, {
-        saved_companies: nextLists.saved,
-        excluded_companies: nextLists.excluded,
-        manual_adds: nextManual,
-        valid_leads: nextLists.valid,
-        invalid_leads: nextLists.invalid,
-      })
-    } catch (err) {
-      console.error('Failed to sync lists:', err)
-      setLists(previous.lists)
-      setManualAdds(previous.manualAdds)
-      toast.push({ type: 'error', message: 'Could not save that change. It was undone.' })
+  const saveLists = (nextLists, nextManual) => {
+    // A running request can still have rows outside this snapshot. Keep
+    // unresolvable marks intact without assigning them to any visible row.
+    const merge = (keys, old = []) => [...keys, ...old.filter((value) => !index.resolve(value))]
+    const next = {
+      saved_companies: merge(nextLists.saved, review.saved_companies),
+      excluded_companies: merge(nextLists.excluded, review.excluded_companies),
+      manual_adds: nextManual,
+      valid_leads: merge(nextLists.valid, review.valid_leads),
+      invalid_leads: merge(nextLists.invalid, review.invalid_leads),
     }
+    setLocalReview(next)
+    // Writes replace all marks. Serialize rapid changes and roll back only
+    // if the last snapshot fails, even while run updates are polling.
+    const version = ++writeVersion.current
+    writeQueue.current = writeQueue.current.then(async () => {
+      try {
+        await api.updateRequestLists(id, next)
+        confirmed.current = next
+      } catch {
+        if (version !== writeVersion.current) return
+        setLocalReview(confirmed.current)
+        toast.push({ type: 'error', message: 'Could not save the review. Restored the last saved marks.' })
+      }
+    })
   }
 
-  const patchLead = (index, patch) => setData((d) => ({ ...d, leads: d.leads.map((l, i) => (i === index ? { ...l, ...patch } : l)) }))
-  const goEdit = () => navigate(isDirect ? `/request/${id}/companies` : `/request/${id}/intake`)
+  const patchLead = (key, patch) => setData((d) => ({ ...d, leads: d.leads.map((l) => (leadKey(l) === key ? { ...l, ...patch } : l)) }))
+  const goEdit = async () => {
+    if (openingDraft.current) return
+    const editor = isDirect ? 'companies' : 'intake'
+    if (currentRequest?.status === 'Draft') return navigate(`/request/${id}/${editor}`)
+    openingDraft.current = true
+    try {
+      const draft = await api.post(`/requests/${encodeURIComponent(id)}/draft`)
+      await refreshRequests()
+      navigate(`/request/${draft.id}/${editor}`)
+    } catch {
+      toast.push({ type: 'error', message: 'Could not open a new draft. Your original run is unchanged.' })
+      openingDraft.current = false
+    }
+  }
 
   let content
   if (loading && !data) {
@@ -234,15 +263,15 @@ export default function RequestDetails() {
   } else {
     const tabs = [
       { id: 'companies', label: 'Companies', count: leads.length },
-      ...(isDirect ? [] : [{ id: 'competitors', label: 'Competitors', count: competitorsData.length }]),
-      { id: 'decision_makers', label: 'Decision makers' },
+      ...(showCompetitors ? [{ id: 'competitors', label: 'Competitors', count: competitorsData.length }] : []),
+      ...(companyOnly ? [] : [{ id: 'decision_makers', label: 'Decision makers' }]),
     ]
-    const openLead = openIndex != null ? leads[openIndex] : null
+    const openLead = leads.find((lead) => leadKey(lead) === openKey)
     const flagsFor = (name) => ({ saved: lists.saved.includes(name), excluded: lists.excluded.includes(name), valid: lists.valid.includes(name), invalid: lists.invalid.includes(name) })
 
     content = (
       <Reveal>
-        <RunHeader request={currentRequest} runState={runState} leads={leads} isDirect={isDirect} onEdit={goEdit} detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen(!detailsOpen)} />
+        <RunHeader request={runRequest} mode={mode} runState={runState} leads={leads} isDirect={isDirect} onEdit={goEdit} detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen(!detailsOpen)} />
         <RunBanner runState={runState} request={runRequest} leadCount={leads.length} onEdit={goEdit} />
         {detailsOpen && !isDirect && <RunDetailsPanel icpDimensions={currentRequest.icp_dimensions} queries={data?.queries || []} onClose={() => setDetailsOpen(false)} />}
 
@@ -264,21 +293,21 @@ export default function RequestDetails() {
             onManualChange={(next) => saveLists(lists, next)}
             onToggleFlag={(name, kind) => saveLists(toggleMembership(lists, name, kind), manualAdds)}
             onBulkMark={(names, kind) => saveLists(bulkMark(lists, names, kind), manualAdds)}
-            onOpen={(lead) => setOpenIndex(lead._originalIndex)}
+            onOpen={(lead) => setOpenKey(leadKey(lead))}
             onEdit={goEdit}
-            onViewDecisionMakers={showDecisionMakers}
+            onViewDecisionMakers={companyOnly ? null : showDecisionMakers}
             runState={runState}
             requestId={id}
             isDirect={isDirect}
             globalSearch={globalSearchQuery}
           />
         </div>
-        {!isDirect && activeTab === 'competitors' && (
+        {showCompetitors && activeTab === 'competitors' && (
           <div id="panel-competitors" role="tabpanel" aria-labelledby="tab-competitors">
             <CompetitorsPanel competitors={competitorsData} isRunning={running} requestId={id} />
           </div>
         )}
-        {activeTab === 'decision_makers' && (
+        {!companyOnly && activeTab === 'decision_makers' && (
           <div id="panel-decision_makers" role="tabpanel" aria-labelledby="tab-decision_makers">
             <DecisionMakersPanel leads={leads} dmDataMap={dmDataMap} dmLoading={dmLoading} dmError={dmError} onRefresh={fetchDecisionMakers} company={dmCompany} onSelectCompany={setDmCompany} personaOptions={personaOptions} requestId={id} isRunning={running} />
           </div>
@@ -292,10 +321,10 @@ export default function RequestDetails() {
             requestId={id}
             flags={flagsFor(leadKey(openLead))}
             onToggleFlag={(name, kind) => saveLists(toggleMembership(lists, name, kind), manualAdds)}
-            onClose={() => setOpenIndex(null)}
-            onPatch={patchLead}
+            onClose={closeLead}
+            onPatch={(_, patch) => patchLead(openKey, patch)}
             onRefresh={load}
-            onViewDecisionMakers={() => showDecisionMakers(leadKey(openLead))}
+            onViewDecisionMakers={companyOnly ? null : () => showDecisionMakers(openKey)}
           />
         )}
       </Reveal>

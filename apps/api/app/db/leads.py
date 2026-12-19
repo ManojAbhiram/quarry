@@ -9,7 +9,7 @@ from app.core.utils import canonical_host
 from app.crm.hooks import schedule_event
 from app.db import engine as _engine
 from app.db.companies import get_company_by_id, upsert_company
-from app.db.decision_makers import EMAIL_FIELDS, insert_decision_maker_if_new
+from app.db.decision_makers import EMAIL_FIELDS, insert_decision_maker_if_new, update_buyer_posts
 from app.db.lead_enrichments import upsert_lead_enrichment
 from app.db.models import TABLES, Lead as LeadRow
 from app.compliance.region import infer_region
@@ -134,6 +134,8 @@ async def save_enriched_leads_to_db(
                 "region_note": region["note"],
                 "updated_at": now,
             }
+            if "_input_index" in item:
+                lead_doc["input_index"] = item["_input_index"]
             existing_lead = await _leads.get(request_id=request_id, url=lead_url)
             if existing_lead:
                 lead_id = existing_lead["_id"]
@@ -146,6 +148,7 @@ async def save_enriched_leads_to_db(
             logger.warning("Failed to upsert lead (url=%s) to leads table: %s", lead_url, exc)
 
         company_id: str | None = None
+        persisted = bool(lead_id)
         try:
             # upsert_company dedupes by canonical domain: exactly one company record per domain across requests.
             if item.get("qualification_status") != "needs_review" and item.get("company_origin") != "provided":
@@ -153,21 +156,34 @@ async def save_enriched_leads_to_db(
             if company_id:
                 logger.info("Company dedup check: domain resolved to company_id=%s for url=%s", company_id, lead_url)
         except Exception as exc:
+            persisted = False
             logger.warning("Failed to upsert company for lead url=%s: %s", lead_url, exc)
 
         if lead_id:
             try:
                 await upsert_lead_enrichment(lead_id, company_id, item)
             except Exception as exc:
+                persisted = False
                 logger.warning("Failed to upsert lead_enrichment for lead %s: %s", lead_id, exc)
 
-            for dm in item.get("decision_makers") or []:
+            contacts = item.get("decision_makers") or []
+            if item.get("_update_posts_only"):
+                await update_buyer_posts(lead_id, contacts)
+                contacts = []
+            for dm in contacts:
                 if suppressed.matches(dm.get("email")):
                     continue  # never re-collect a person who was erased or opted out
                 try:
                     await insert_decision_maker_if_new(lead_id, dm, fallback_source_url=lead_url)
                 except Exception as exc:
+                    persisted = False
                     logger.warning("Failed to insert decision_maker for lead %s: %s", lead_id, exc)
+
+            # Advance the checkpoint only after the stage's records have been saved.
+            if persisted and "_completed_stages" in item:
+                await _leads.update(lead_id, {"completed_stages": item["_completed_stages"]})
+        if not persisted and "_completed_stages" in item:
+            raise RuntimeError("Could not persist the research checkpoint")
 
     logger.info("Saved %d enriched leads for request %s", len(enriched), request_id)
 
@@ -207,6 +223,29 @@ async def get_pipeline_dispositions(request_id: str, user_id: str) -> dict[str, 
         for row in rows
         if row.get("qualification_status") and (host := canonical_host(row.get("url")))
     }
+
+
+async def load_pipeline_companies(request_id: str, user_id: str) -> list[dict]:
+    """Resume from the owner's saved rows without duplicating contact data in the job payload."""
+    rows = await _leads.find(LeadRow.request_id == request_id, LeadRow.user_id == user_id)
+    if not rows:
+        return []
+    by_id = {row["_id"]: row for row in rows}
+    result = []
+    for lead in await get_normalized_leads_for_request(request_id):
+        row = by_id.get(lead["_id"])
+        if not row or not row.get("qualification_status") or row.get("rejected_at"):
+            continue
+        result.append({
+            **lead,
+            "source_url": lead["url"], "website": lead["url"],
+            "contact_email": lead["email"], "contact_phone": lead["phone"],
+            "email_verify_method": row.get("email_verify_method"), "email_verify_reason": row.get("email_verify_reason"),
+            "email_catch_all": row.get("email_catch_all"),
+            "_completed_stages": row.get("completed_stages") or [],
+            **({"_input_index": row["input_index"]} if "input_index" in row else {}),
+        })
+    return result
 
 
 async def count_enriched_leads_by_request(

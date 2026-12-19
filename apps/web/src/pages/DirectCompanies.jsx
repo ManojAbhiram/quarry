@@ -9,6 +9,8 @@ import Backdrop from '../components/motion/Backdrop'
 import { useFlip } from '../components/motion/useFlip'
 import { useStaggerIn } from '../components/motion/useStaggerIn'
 import SearchKeyNotice, { useSearchKey } from './requests/SearchKeyNotice'
+import ResearchMode from '../components/request/ResearchMode'
+import LaunchCostPanel from '../components/request/LaunchCostPanel'
 import ChipList from './direct/ChipList'
 
 const ROLE_SUGGESTIONS = ['CEO', 'Founder', 'CTO', 'CFO', 'CMO', 'VP Sales', 'VP Marketing', 'Head of Engineering', 'Head of Product', 'Owner']
@@ -29,8 +31,12 @@ function mergeUnique(existing, incoming) {
 }
 
 export default function DirectCompanies() {
-  const navigate = useNavigate()
   const { id: requestId } = useParams()
+  return <DirectCompanyEditor key={requestId} requestId={requestId} />
+}
+
+function DirectCompanyEditor({ requestId }) {
+  const navigate = useNavigate()
   const { refreshRequests, requests } = useLeads()
   const searchKey = useSearchKey()
   const pageRef = useRef(null)
@@ -42,8 +48,12 @@ export default function DirectCompanies() {
   const currentRequest = requests?.find((r) => r && String(r.id || r._id || '') === String(requestId))
 
   const [companyInput, setCompanyInput] = useState('')
-  const [companies, setCompanies] = useState([])
-  const [roles, setRoles] = useState([])
+  const [editedCompanies, setCompanies] = useState(null)
+  const [editedMode, setResearchMode] = useState(null)
+  const [editedRoles, setRoles] = useState(null)
+  const companies = editedCompanies ?? currentRequest?.input_companies ?? []
+  const roles = editedRoles ?? currentRequest?.target_roles ?? []
+  const researchMode = editedMode ?? currentRequest?.research_mode ?? 'standard'
   const [roleInput, setRoleInput] = useState('')
   const [parsing, setParsing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -73,7 +83,7 @@ export default function DirectCompanies() {
 
   const removeCompany = (i) => {
     captureCompanies()
-    setCompanies((prev) => prev.filter((_, idx) => idx !== i))
+    setCompanies(companies.filter((_, idx) => idx !== i))
   }
 
   const handleCsvUpload = async (file) => {
@@ -91,7 +101,7 @@ export default function DirectCompanies() {
         setErrors((e) => ({ ...e, csv: 'No company names found in that file. Check it has a company_name column.' }))
       } else {
         captureCompanies()
-        setCompanies((prev) => mergeUnique(prev, parsed))
+        setCompanies((prev) => mergeUnique(prev ?? companies, parsed))
         setNotice(`Added ${parsed.length} from ${file.name}.`)
         setErrors((e) => ({ ...e, companies: null }))
       }
@@ -120,13 +130,13 @@ export default function DirectCompanies() {
     if (!v) return
     if (v.length > 80) return setErrors((e) => ({ ...e, role: 'Keep a role under 80 characters.' }))
     captureRoles()
-    setRoles((prev) => mergeUnique(prev, [v]))
+    setRoles(mergeUnique(roles, [v]))
     setRoleInput('')
     setErrors((e) => ({ ...e, role: null }))
   }
   const removeRole = (i) => {
     captureRoles()
-    setRoles((prev) => prev.filter((_, idx) => idx !== i))
+    setRoles(roles.filter((_, idx) => idx !== i))
   }
 
   const handleLaunch = async () => {
@@ -134,7 +144,7 @@ export default function DirectCompanies() {
     setSubmitting(true)
     setErrors({})
     try {
-      await api.launchDirectCompanies({ title: currentRequest?.title || currentRequest?.name || null, companies, target_roles: roles }, requestId)
+      await api.launchDirectCompanies({ title: currentRequest?.title || currentRequest?.name || null, companies, research_mode: researchMode, target_roles: researchMode === 'quick' ? [] : roles }, requestId)
       await refreshRequests()
       setLaunched(true)
       redirectTimer.current = setTimeout(() => navigate('/lead-requests'), UI.DIRECT_REDIRECT_MS)
@@ -158,7 +168,7 @@ export default function DirectCompanies() {
             </span>
             <h1 className="relative text-2xl font-black tracking-tight text-ink">Request launched</h1>
             <p role="status" className="relative mt-2 max-w-md text-sm text-muted">
-              Quarry is resolving your companies and finding decision makers in the background. You will be taken to your requests in a few seconds.
+              {researchMode === 'quick' ? 'Quarry is checking your companies.' : 'Quarry is resolving your companies and finding decision makers in the background.'} You will be taken to your requests in a few seconds.
             </p>
             <Button className="relative mt-5" onClick={() => navigate('/lead-requests')}>
               View requests
@@ -263,7 +273,8 @@ export default function DirectCompanies() {
               )}
             </section>
 
-            <section data-reveal aria-labelledby="roles-title" className="card space-y-4 p-5 sm:p-6">
+            <ResearchMode value={researchMode} onChange={setResearchMode} direct disabled={submitting} />
+            <section hidden={researchMode === 'quick'} data-reveal aria-labelledby="roles-title" className="card space-y-4 p-5 sm:p-6">
               <div className="flex items-start gap-3">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary-500 to-accent-600 text-white shadow-md ring-1 ring-white/30">
                   <Users aria-hidden="true" className="h-5 w-5" />
@@ -311,12 +322,13 @@ export default function DirectCompanies() {
               <div ref={rolesRef}>{roles.length > 0 && <ChipList items={roles} label="Roles selected" tone="ok" onRemove={removeRole} />}</div>
             </section>
 
+            {companies.length > 0 && <LaunchCostPanel direct researchMode={researchMode} numLeads={companies.length} />}
             <div data-reveal className="flex flex-wrap items-center justify-between gap-3 pb-8">
               <Button variant="ghost" onClick={() => navigate('/new-request')}>
                 <ArrowLeft aria-hidden="true" className="h-4 w-4" /> Back
               </Button>
               <Button onClick={handleLaunch} loading={submitting}>
-                {submitting ? 'Launching…' : <>Find decision makers <ArrowRight aria-hidden="true" className="h-4 w-4" /></>}
+                {submitting ? 'Launching…' : <>{researchMode === 'quick' ? 'Check companies' : 'Find decision makers'} <ArrowRight aria-hidden="true" className="h-4 w-4" /></>}
               </Button>
             </div>
           </div>

@@ -4,11 +4,12 @@ import { AlertTriangle, Globe2, List, MailCheck, RefreshCw, Trash2 } from 'lucid
 import { api } from '../../api'
 import IntentPanel from '../../components/intent/IntentPanel'
 import { Button, Menu, useToast } from '../../components/kit'
-import { contactOf, leadKey, matchScore } from './leadHelpers'
+import { contactOf, leadKey, leadName, matchScore } from './leadHelpers'
 import { Dash, Drawer, EmailStatusBadge, ExtLink, Tag } from './ui'
 import { actionItems } from './LeadActions'
 import ListPicker from './ListPicker'
-import { emailStatus } from './emailStatus'
+import { emailStatus, formatChecked } from './emailStatus'
+import { domainOf } from './signals'
 import Provenance from '../../components/Provenance'
 import { LeadSignals } from './SignalChips'
 
@@ -103,6 +104,30 @@ function Section({ title, children }) {
   )
 }
 
+function Evidence({ provenance }) {
+  const [open, setOpen] = useState(false)
+  const fields = Object.entries(provenance || {}).filter(([, p]) => p?.source_url || p?.evidence_text || p?.evidence_status === 'provided')
+  if (!fields.length) return <p className="mt-3 text-sm text-muted">No field sources recorded. Check the company website before approval.</p>
+  return (
+    <details className="mt-4 rounded-lg border border-line" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer px-3 py-2.5 text-sm font-semibold text-ink">Field evidence ({fields.length})</summary>
+      {open && <dl className="divide-y divide-line border-t border-line text-sm">
+        {fields.map(([field, p]) => (
+          <div key={field} className="px-3 py-2">
+            <dt className="font-semibold capitalize text-ink">{field.replaceAll('_', ' ')}</dt>
+            <dd className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+              <span>{({ observed: 'Observed', inferred: 'Inferred', provided: 'Provided by user' })[p.evidence_status] || 'Source reference'}</span>
+              {/^https?:\/\//i.test(p.source_url || '') && <ExtLink className="break-all underline" href={p.source_url}>{domainOf(p.source_url)}</ExtLink>}
+              {formatChecked(p.retrieved_at) && <span>Retrieved {formatChecked(p.retrieved_at)}</span>}
+            </dd>
+            {p.evidence_text && <dd className="mt-1 break-words text-ink"><blockquote>{p.evidence_text}</blockquote></dd>}
+          </div>
+        ))}
+      </dl>}
+    </details>
+  )
+}
+
 /** One lead in full. Opens as a side panel; Escape or the close button dismisses it. */
 export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClose, onPatch, onViewDecisionMakers, onRefresh }) {
   const toast = useToast()
@@ -110,7 +135,7 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
   const [rejecting, setRejecting] = useState(false)
   if (!lead) return null
 
-  const name = leadKey(lead)
+  const name = leadName(lead)
   const contact = contactOf(lead)
   const email = lead.email || lead.contact_email
   const leadId = lead._id || lead.id
@@ -159,7 +184,7 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
       subtitle={<>{lead.industry || 'Industry not available'} <Provenance provenance={prov} field="company_name" label="the company name" /></>}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button variant="secondary" onClick={onViewDecisionMakers}>View decision makers</Button>
+          {onViewDecisionMakers && <Button variant="secondary" onClick={onViewDecisionMakers}>View decision makers</Button>}
           <Menu
             label="Add to list"
             align="right"
@@ -179,13 +204,14 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
             identity_unconfirmed: 'The company identity could not be confirmed from its website.',
             required_location_unconfirmed: 'The website evidence did not confirm the required location.',
             required_industry_unconfirmed: 'The website evidence did not confirm the required industry.',
+            required_activity_unconfirmed: 'The website evidence did not confirm the required business activity.',
           })[lead.qualification_reason] || 'This company needs a manual review.'}
         </p>
       )}
 
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Fit">{lead.company_origin === 'provided' ? 'Provided by user' : lead.qualification_status === 'needs_review'
-          ? 'Needs review' : lead.match_score != null ? Math.round(matchScore(lead)) : null}</Stat>
+        <Stat label="Fit">{lead.qualification_status === 'needs_review' ? 'Needs review' : lead.company_origin === 'provided'
+          ? 'Provided by user' : lead.match_score != null ? Math.round(matchScore(lead)) : null}</Stat>
         <Stat label="Employees">{lead.employee_size_estimate}</Stat>
         <Stat label="Growth">{lead.growth}</Stat>
         <Stat label="Funding">{lead.funding_stage}</Stat>
@@ -193,17 +219,18 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
 
       {lead.match_explanation && (
         <Section title="Why it matches">
-          <p className="text-sm text-ink break-words">{lead.match_explanation}</p>
+          <p className="text-sm text-ink break-words">{lead.match_explanation}<Provenance provenance={prov} field="activity" label="the business activity" /></p>
         </Section>
       )}
 
-      <Section title="Status in this run">
+      <Evidence provenance={prov} />
+      <Section title="Your review">
         <p className="text-sm text-muted">
-          {[flags.saved && 'Saved', flags.excluded && 'Excluded', flags.valid && 'Marked valid', flags.invalid && 'Marked invalid'].filter(Boolean).join(', ') || 'No marks yet.'}
+          {[flags.saved && 'Saved', flags.excluded && 'Excluded', flags.valid && 'Approved', flags.invalid && 'Declined'].filter(Boolean).join(', ') || 'No decision yet.'}
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           {actionItems(flags).map(({ kind, label, Icon }) => (
-            <Button key={kind} variant="secondary" size="sm" onClick={() => onToggleFlag(name, kind)}>
+            <Button key={kind} variant={kind === 'valid' && !flags.valid ? 'solid' : 'secondary'} size="sm" onClick={() => onToggleFlag(leadKey(lead), kind)}>
               <Icon aria-hidden="true" className="h-3.5 w-3.5" />
               {label}
             </Button>
@@ -216,7 +243,7 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
         {rejected && <p className="mt-2 text-xs text-muted">Rejected. This lead and its contacts are deleted 30 days after rejection.</p>}
       </Section>
 
-      <Section title="Contact">
+      {onViewDecisionMakers && <Section title="Contact">
         <div className="rounded-lg border border-line p-3">
           {contact.name && (
             <p className="text-sm text-ink break-words">
@@ -243,7 +270,7 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
           {email && <p className="mt-1 text-xs text-muted">{emailStatus(lead).reason || emailStatus(lead).hint}</p>}
           {lead.phone && <p className="mt-1 text-sm text-ink">{lead.phone}<Provenance provenance={prov} field={['contact_phone', 'phone']} label="the phone number" className="ml-1" /></p>}
         </div>
-      </Section>
+      </Section>}
 
       <Section title="Company">
         <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-2 text-sm">

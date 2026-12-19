@@ -96,6 +96,7 @@ function ScanStatus({ scan }) {
         <div><dt className="text-muted">Last successful scan</dt><dd><Timestamp value={scan.last_success_at} /></dd></div>
         <div><dt className="text-muted">Domains scanned</dt><dd>{scan.scanned_domains} of {scan.attempted_domains} attempted (limit {scan.domain_limit})</dd></div>
       </dl>
+      {scan.eligible_domains != null && <p className="mt-2 text-muted">Scans rotate across {scan.eligible_domains} eligible domains.</p>}
       {scan.status === 'running' && <p className="mt-2 text-muted">A scan is running.</p>}
       {scan.error && <p className="mt-2 text-muted">{scan.error}</p>}
     </div>
@@ -106,6 +107,16 @@ function Signals() {
   const toast = useToast()
   const { state, data, load } = useLoad(signalsFn)
   const [scanning, setScanning] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const updateNews = async (enabled) => {
+    setSaving(true)
+    try {
+      await watchApi.setPreferences(enabled)
+      await load()
+    } catch (err) {
+      toast.push({ type: 'error', message: err.message || 'Could not update Watch preferences.' })
+    } finally { setSaving(false) }
+  }
   const scan = async () => {
     setScanning(true)
     try { await watchApi.scan(); load() } catch (err) { toast.push({ type: 'error', message: err.message || 'Scan failed.' }) } finally { setScanning(false) }
@@ -115,6 +126,15 @@ function Signals() {
     <Section title="Signals" description="Hiring, funding and tech-stack changes across your leads' companies." actions={<Button variant="secondary" loading={scanning} onClick={scan}><RefreshCw aria-hidden="true" className="h-4 w-4" />Scan now</Button>}>
       <Loadable state={state} onRetry={load} label="signals">
         <ScanStatus scan={data?.scan} />
+        {typeof data?.scan?.ai_news_enabled === 'boolean' && (
+          <label className="mb-4 flex items-start gap-3 rounded-lg bg-head p-3 text-sm text-ink">
+            <input type="checkbox" className="mt-1" checked={data.scan.ai_news_enabled} disabled={saving}
+              onChange={(event) => updateNews(event.target.checked)} />
+            <span><strong>Use AI to classify news</strong>
+              <span className="block text-xs text-muted">Manual and scheduled scans can use your AI credits. Leave off for keyword matching.</span>
+            </span>
+          </label>
+        )}
         {items.length === 0 ? <EmptyState icon={Radar} title="No signals yet" description="Changes are detected between scans, so the first scan sets a baseline." className="py-8" /> : (
           <ul className="divide-y divide-line">{items.map((s) => (
             <li key={s._id} className="flex flex-wrap items-start gap-2 py-2.5 text-sm">

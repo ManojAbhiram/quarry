@@ -2,11 +2,13 @@ from datetime import datetime
 
 from fastapi import HTTPException
 
-from app.db import erasure, requests as db
+from app.db import engine, erasure, requests as db
 from app.db.decision_makers import count_decision_makers_by_lead
 from app.db.leads import count_enriched_leads_by_request
-from app.db.product_intake import get_product_intakes_by_request_ids, upsert_product_intake
-from app.db.icp_profiles import get_icp_profiles_by_request_ids, upsert_icp_profile
+from app.db.product_intake import get_product_intakes_by_request_ids
+from app.db.icp_profiles import get_icp_profiles_by_request_ids
+from app.db.models import TABLES
+from app.schemas.request_intake import ProductIntakeForm, StructuredICP
 from app.schemas.requests import LeadRequestOut, StatsOut, request_to_out
 
 
@@ -28,6 +30,53 @@ async def create_request(user_id, org_id, body) -> dict:
     }
     inserted_id = await db.create_draft_request(doc)
     return {"id": inserted_id, "status": "Draft"}
+
+
+async def _save_inputs(session, request_id: str, intake: dict | None, criteria: dict | None) -> None:
+    """Persist an editor snapshot in the same transaction as its draft."""
+    now = datetime.utcnow()
+    for table, fields, created in (
+        (TABLES["product_intake"], intake, "created_at"),
+        (TABLES["icp_profiles"], criteria, "generated_at"),
+    ):
+        if fields is None:
+            continue
+        values = {key: value for key, value in fields.items()
+                  if key not in ("_id", "request_id", "created_at", "generated_at", "updated_at", "queries")}
+        current = await table.get(request_id=request_id, session=session)
+        if current:
+            await table.update(current["_id"], {**values, "updated_at": now}, session=session)
+        else:
+            await table.insert({**values, "request_id": request_id, created: now, "updated_at": now}, session=session)
+
+
+async def copy_run_to_draft(request_id: str, user_id: str, org_id: str | None) -> dict:
+    """Copy inputs atomically. Leave all run results, jobs, review decisions and sharing on the source."""
+    async with engine.session() as session, session.begin():
+        source = await TABLES["requests"].get(_id=request_id, user_id=user_id, session=session)
+        if not source:
+            raise HTTPException(404, "Lead request not found")
+        fields = ("title", "description", "primary_goal", "target_team_size", "business_type", "target_location",
+                  "request_type", "input_companies", "target_roles", "product_description", "ideal_lead_profile",
+                  "budget_target_size", "num_leads")
+        now = datetime.utcnow()
+        summary = source.get("result_summary") or {}
+        draft_id = await TABLES["requests"].insert({
+            **{key: source[key] for key in fields if key in source},
+            "research_mode": source.get("research_mode") or summary.get("research_mode") or "standard",
+            "status": "Draft", "user_id": user_id, "org_id": org_id, "created_at": now, "updated_at": now,
+        }, session=session)
+        if source.get("request_type") != "direct_companies":
+            intake = await TABLES["product_intake"].get(request_id=request_id, session=session) or {}
+            criteria = await TABLES["icp_profiles"].get(request_id=request_id, session=session) or {}
+            intake = {key: intake[key] for key in ProductIntakeForm.model_fields if key in intake}
+            criteria = {key: criteria[key] for key in StructuredICP.model_fields if key in criteria}
+            if intake:
+                intake["num_leads"] = source.get("num_leads") or summary.get("requested") or intake.get("num_leads") or 10
+            if criteria and source.get("target_roles"):
+                criteria["target_roles"] = source["target_roles"]
+            await _save_inputs(session, draft_id, intake or None, criteria or None)
+    return {"id": draft_id, "status": "Draft"}
 
 
 async def _fetch_enrich_map(requests: list[dict]) -> dict[str, dict]:
@@ -104,24 +153,27 @@ async def delete_request(request_id: str, user_id) -> None:
 
 
 async def update_request(request_id: str, user_id, body) -> LeadRequestOut:
-    doc = await db.get_request_by_id(request_id, user_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Lead request not found")
-
-    update_fields = {"updated_at": datetime.utcnow()}
-    if body.product_intake is not None:
-        if "product_name" in body.product_intake and body.product_intake["product_name"]:
-            update_fields["title"] = f"{body.product_intake['product_name']} Lead Request"
-        await upsert_product_intake(request_id, body.product_intake)
-    if body.icp_dimensions is not None:
-        await upsert_icp_profile(request_id, body.icp_dimensions)
-    # `status` is set by the pipeline only; a client-supplied value is ignored on purpose
-    if body.title is not None:
-        update_fields["title"] = body.title
-    if body.description is not None:
-        update_fields["description"] = body.description
-
-    updated_doc = await db.update_request_fields(request_id, update_fields)
+    # Serialize autosaves with run admission so a delayed update cannot change a launched run.
+    async with engine.session() as session, session.begin():
+        table = TABLES["requests"]
+        doc = await table.get(_id=request_id, user_id=str(user_id), session=session)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Lead request not found")
+        update_fields = {"updated_at": datetime.utcnow()}
+        if any(field is not None for field in (body.product_intake, body.icp_dimensions, body.research_mode)):
+            if doc["status"] != "Draft":
+                raise HTTPException(409, "This run has already launched. Edit a new draft instead.")
+            if body.research_mode is not None:
+                update_fields["research_mode"] = body.research_mode
+            if body.product_intake and body.product_intake.get("product_name"):
+                update_fields["title"] = f"{body.product_intake['product_name']} Lead Request"
+            await _save_inputs(session, request_id, body.product_intake, body.icp_dimensions)
+        # Only the pipeline can change status.
+        if body.title is not None:
+            update_fields["title"] = body.title
+        if body.description is not None:
+            update_fields["description"] = body.description
+        updated_doc = await table.update(request_id, update_fields, session=session)
     enrich_map = await _fetch_enrich_map([updated_doc])
     return request_to_out(updated_doc, enrich_map.get(request_id, {}))
 
@@ -132,12 +184,7 @@ async def update_request_lists(request_id: str, user_id, body) -> LeadRequestOut
         raise HTTPException(status_code=404, detail="Lead request not found")
 
     update_fields = {"updated_at": datetime.utcnow()}
-    if body.saved_companies is not None:
-        update_fields["saved_companies"] = body.saved_companies
-    if body.excluded_companies is not None:
-        update_fields["excluded_companies"] = body.excluded_companies
-    if body.manual_adds is not None:
-        update_fields["manual_adds"] = body.manual_adds
+    update_fields.update(body.model_dump(exclude_none=True))
 
     updated_doc = await db.update_request_fields(request_id, update_fields)
     enrich_map = await _fetch_enrich_map([updated_doc])

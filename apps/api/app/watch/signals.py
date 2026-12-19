@@ -5,14 +5,18 @@ import asyncio
 import hashlib
 import re
 import xml.etree.ElementTree as ET
+from bisect import bisect_right
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
+from sqlalchemy import select
 
+from app import usage
 from app.core.logger import logger
+from app.db import engine
 from app.db.models import TABLES
-from app.watch.ports import FetchedPage, news_feed_url, ports
+from app.watch.ports import FetchedPage, keyword_label, news_feed_url, ports
 
 _events = TABLES["signal_events"]
 _snaps = TABLES["watch_snapshots"]
@@ -193,6 +197,15 @@ def _parse_feed(xml_text: str) -> list[dict] | None:
     return items[:15]
 
 
+async def set_news_preference(user_id: str, enabled: bool) -> None:
+    await _save(user_id, "preferences", "", {"ai_news_enabled": enabled})
+
+
+async def _ai_news_enabled(user_id: str) -> bool:
+    preferences = await _load(user_id, "preferences", "")
+    return bool(preferences and preferences["state"].get("ai_news_enabled"))
+
+
 async def _scan_news(user_id: str, domain: str, company: str) -> list[dict]:
     xml_text = await ports.feeds.get_xml(news_feed_url(company or domain))
     items = _parse_feed(xml_text) if xml_text else None
@@ -204,7 +217,11 @@ async def _scan_news(user_id: str, domain: str, company: str) -> list[dict]:
     fresh = [item for key, item in by_id.items() if key not in seen]
     out = []
     if prev and fresh:
-        labels = await ports.classifier.classify(company or domain, fresh)
+        if not await _ai_news_enabled(user_id):
+            labels = [keyword_label(item["title"]) for item in fresh]
+        else:
+            async with usage.tracked(user_id):
+                labels = await ports.classifier.classify(company or domain, fresh)
         if len(labels) != len(fresh):
             raise SourceUnavailable
         for item, label in zip(fresh, labels, strict=True):
@@ -253,12 +270,17 @@ async def scan_tech(user_id: str, domain: str) -> dict | None:
 # ------------------------------------------------------------------ orchestration
 async def user_domains(user_id: str) -> dict[str, dict]:
     out: dict[str, dict] = {}
-    for lead in await _leads.find(_leads.model.user_id == user_id, limit=2000):
-        d = domain_of(lead.get("url") or "")
-        if d and d not in out:
-            out[d] = {"company": lead.get("title") or d, "lead_ids": []}
-        if d:
-            out[d]["lead_ids"].append(lead["_id"])
+    model = _leads.model
+    cursor = ""
+    while rows := await _leads.find(model.user_id == user_id, model.id > cursor, order_by=model.id, limit=500):
+        for lead in rows:
+            if lead.get("rejected_at") or lead.get("qualification_status") in ("needs_review", "excluded"):
+                continue
+            domain = domain_of(lead.get("url") or "")
+            if domain:
+                out.setdefault(domain, {"company": lead.get("title") or domain, "lead_ids": []})
+                out[domain]["lead_ids"].append(lead["_id"])
+        cursor = rows[-1]["_id"]
     return out
 
 
@@ -269,7 +291,7 @@ async def scan_user(user_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
         return {"hiring": 0, "funding": 0, "tech": 0, "news": 0, "domains": 0, "scan": await scan_status(user_id)}
     _active_scans.add(user_id)
     try:
-        async with owner_scope(user_id):
+        async with owner_scope(user_id), usage.tracked(user_id):
             return await _scan_user(user_id, kinds)
     finally:
         _active_scans.discard(user_id)
@@ -281,7 +303,8 @@ async def scan_status(user_id: str) -> dict:
     if state.get("status") == "running" and user_id not in _active_scans:
         state = {**state, "status": "interrupted", "error": "The last scan was interrupted"}
     return {"status": "not_run", "last_attempt_at": None, "last_success_at": None, "scanned_domains": 0,
-            "attempted_domains": 0, "error": None, **state, "domain_limit": MAX_DOMAINS_PER_SCAN}
+            "attempted_domains": 0, "error": None, **state, "domain_limit": MAX_DOMAINS_PER_SCAN,
+            "ai_news_enabled": await _ai_news_enabled(user_id)}
 
 
 async def _scan_user(user_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
@@ -294,7 +317,11 @@ async def _scan_user(user_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
     try:
         domains = await user_domains(user_id)
         state["eligible_domains"] = len(domains)
-        for domain, info in list(domains.items())[:MAX_DOMAINS_PER_SCAN]:
+        rotation = await _load(user_id, "rotation", "")
+        ordered = sorted(domains)
+        start = bisect_right(ordered, rotation["state"]["cursor"]) if rotation else 0
+        for domain in (ordered[start:] + ordered[:start])[:MAX_DOMAINS_PER_SCAN]:
+            info = domains[domain]
             found["domains"] += 1
             checks = {
                 "hiring": (_scan_hiring, (user_id, domain)),
@@ -319,6 +346,7 @@ async def _scan_user(user_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                     if event:
                         found[event["kind"]] += 1
             state["scanned_domains"] += int(scanned)
+            await _save(user_id, "rotation", "", {"cursor": domain})
     except asyncio.CancelledError:
         await _save(user_id, "scan", "", {**state, "attempted_domains": found["domains"], "status": "interrupted",
                                          "error": "The last scan was interrupted"})
@@ -332,14 +360,20 @@ async def _scan_user(user_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
     else:
         state.update(status="succeeded", last_success_at=datetime.now(UTC).isoformat())
     await _save(user_id, "scan", "", state)
-    found["scan"] = {**state, "domain_limit": MAX_DOMAINS_PER_SCAN}
+    found["scan"] = await scan_status(user_id)
     return found
 
 
 async def scan_all_users() -> int:
-    ids = {r["user_id"] for r in await _leads.find(limit=20000) if r.get("user_id")}
+    async with engine.read_session() as session:
+        ids = list((await session.scalars(select(_leads.model.user_id).distinct().where(
+            _leads.model.user_id.is_not(None),
+        ))).all())
     for uid in ids:
-        await scan_user(uid)
+        try:
+            await scan_user(uid)
+        except Exception as error:
+            logger.warning("Watch scan failed (%s)", type(error).__name__)
     return len(ids)
 
 

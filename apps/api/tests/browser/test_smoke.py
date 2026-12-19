@@ -39,7 +39,7 @@ async def origin(tmp_path, monkeypatch):
             file = dist / "index.html"
         return FileResponse(file, headers={"Content-Security-Policy": csp})
 
-    async def direct_pipeline(request_id, companies, roles, user_id, search_key):
+    async def direct_pipeline(request_id, companies, roles, user_id, search_key, research_mode='standard'):
         lead_id = await TABLES["leads"].insert({
             "request_id": request_id, "user_id": user_id, "title": companies[0],
             "url": "https://acme.example/", "enrichment_status": "enriched",
@@ -79,6 +79,11 @@ async def origin(tmp_path, monkeypatch):
             "needs_review": 0, "excluded": 0, "reason_codes": [],
         })
 
+    async def standard_discovery(request_id, payload, user_id, key):
+        assert payload["research_mode"] == "standard"
+        return await discovery(request_id, payload, "", user_id, key)
+
+    monkeypatch.setattr(leads, "run_pipeline_background", standard_discovery)
     monkeypatch.setattr(request_intake_service, "generate_structured_icp", generate_icp)
     monkeypatch.setattr(request_intake, "run_parallel_pipelines", discovery)
     monkeypatch.setattr(teams, "smtp_configured", lambda: False)
@@ -271,14 +276,19 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             icp_draft = await post(owner, "/api/requests", {"name": "Evidence research"})
             intake_url = f"/request/{icp_draft['id']}/intake"
             await owner.goto(intake_url)
-            await owner.get_by_label("Product name").fill("Evidence research")
+            await expect(owner.get_by_label("Product name")).to_have_value("Evidence research")
             await owner.get_by_role("button", name="Generate ICP").click()
             await expect(owner.get_by_role("heading", name="ICP definition")).to_be_visible()
+            await owner.get_by_role("radio", name="Quick", exact=True).check()
+            await owner.get_by_label("Required business activity").select_option("manufacturer")
             await owner.get_by_label("Required company location").fill("India")
             await owner.get_by_role("button", name="Save draft").click()
             await expect(owner.get_by_text("Draft saved.")).to_be_visible()
             await owner.reload()
             await expect(owner.get_by_label("Required company location")).to_have_value("India")
+            await expect(owner.get_by_role("radio", name="Quick", exact=True)).to_be_checked()
+            await expect(owner.get_by_label("Required business activity")).to_have_value("manufacturer")
+            await owner.get_by_role("radio", name="Standard", exact=True).check()
             await owner.get_by_role("button", name="Find matching companies").press("Enter")
             await expect(owner.get_by_role("heading", name="Request launched")).to_be_visible()
             await owner.goto(f"/request/{icp_draft['id']}")
@@ -286,6 +296,12 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             await expect(status).to_be_visible()
             assert "status:" in await status.aria_snapshot()
             evidence_company = owner.get_by_role("button", name="Evidence Fixture", exact=True)
+            await expect(owner.get_by_role("columnheader", name="Company email")).to_be_visible()
+            await owner.get_by_role("button", name="Filters", exact=True).click()
+            await owner.get_by_label("Buyer", exact=True).select_option("missing")
+            await expect(owner.get_by_text("No companies match", exact=True)).to_be_visible()
+            await owner.get_by_label("Buyer", exact=True).select_option("found")
+            await expect(evidence_company).to_be_visible()
             await evidence_company.press("Enter")
             evidence_drawer = owner.get_by_role("dialog", name="Evidence Fixture")
             await expect(evidence_drawer.get_by_role("button", name="Close", exact=True)).to_be_focused()

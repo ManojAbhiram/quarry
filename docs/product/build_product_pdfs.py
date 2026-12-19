@@ -44,8 +44,13 @@ def document_metadata(markdown: str) -> tuple[str, str, str, str]:
 
 def render_document_html(renderer: Path, source: Path, diagrams: Page, temp: Path) -> str:
     intermediate = temp / f"{source.stem}.html"
+    markdown = source.read_text(encoding="utf-8")
+    # Keep diagram source intact for the local vector renderer below. Newer
+    # Markdown renderers otherwise try to open a second browser themselves.
+    prepared = temp / source.name
+    prepared.write_text(CAPTION.sub("```quarry-diagram", markdown), encoding="utf-8")
     subprocess.run(
-        [str(renderer), "generate", str(source), str(intermediate),
+        [str(renderer), "generate", str(prepared), str(intermediate),
          "--to", "html", "--no-chapter-breaks", "--no-confidential", "--strict", "--quiet"],
         check=True,
     )
@@ -66,7 +71,6 @@ def render_document_html(renderer: Path, source: Path, diagrams: Page, temp: Pat
         elif columns == ["Table", "Key columns", "Notes"]:
             table["class"] = ["data-table"]
 
-    markdown = source.read_text(encoding="utf-8")
     headings = soup.body.find_all(re.compile(r"^h[1-6]$"))
     chapter_level = min(heading.name for heading in headings)
     contents = []
@@ -76,7 +80,7 @@ def render_document_html(renderer: Path, source: Path, diagrams: Page, temp: Pat
             heading["id"] = heading.get("id") or f"chapter-{i}"
             contents.append((heading["id"], heading.get_text(" ", strip=True)))
 
-    for i, (block, fence) in enumerate(zip(soup.select("pre > code.language-mermaid"), CAPTION.findall(markdown), strict=True)):
+    for i, (block, fence) in enumerate(zip(soup.select("pre > code.language-quarry-diagram"), CAPTION.findall(markdown), strict=True)):
         svg = diagrams.evaluate(
             "([id, source]) => window.__renderMermaid(id, source)",
             [f"quarry-{source.stem}-diagram-{i}", block.get_text()],

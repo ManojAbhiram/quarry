@@ -4,7 +4,7 @@ from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.logger import logger
 from app.db.leads import get_lead_for_user, update_lead_fields
@@ -225,23 +225,53 @@ async def get_decision_makers(
 ):
     return await get_decision_makers_service(request_id, current_user["_id"])
 
+class CompanySelection(BaseModel):
+    lead_ids: list[str] = Field(min_length=1)
+
+
+@router.post("/{request_id}/export/companies")
+async def export_selected_companies(
+    request_id: str,
+    body: CompanySelection,
+    format: str = Query("csv", pattern="^(csv|xlsx|pdf)$"),
+    current_user: dict = Depends(get_current_user),
+):
+    return await _export_companies(request_id, format, str(current_user["_id"]), body.lead_ids)
+
+
 @router.get("/{request_id}/export/companies")
 async def export_companies(
     request_id: str,
     format: str = Query("csv", pattern="^(csv|xlsx|pdf)$"),
     current_user: dict = Depends(get_current_user),
 ):
+    return await _export_companies(request_id, format, str(current_user["_id"]))
+
+
+async def _export_companies(request_id: str, format: str, user_id: str, lead_ids: list[str] | None = None):
     from app.services.leads import get_leads_for_request
-    leads_data = await get_leads_for_request(request_id, str(current_user["_id"]))
-    matcher = await matcher_for(str(current_user["_id"]))
-    leads = [lead for lead in leads_data.get("leads", []) if not lead_is_suppressed(matcher, lead)]
+
+    results = (await get_leads_for_request(request_id, user_id)).get("leads", [])
+    if lead_ids is not None:
+        # Never load an arbitrary ID outside the already authorized request.
+        by_id = {str(lead["id"]): lead for lead in results}
+        if any(key not in by_id for key in lead_ids):
+            raise HTTPException(404, "The selection has changed. Refresh this request before exporting.")
+        results = [by_id[key] for key in dict.fromkeys(lead_ids)]
+    matcher = await matcher_for(user_id)
+    leads = [lead for lead in results if not lead_is_suppressed(matcher, lead)]
+    download_headers = {
+        "Content-Disposition": f"attachment; filename=quarry_companies_{request_id}.{format}",
+        "X-Exported-Count": str(len(leads)),
+        "X-Omitted-Count": str(len(results) - len(leads)),
+    }
 
     if format == "pdf":
         pdf_data = generate_companies_pdf(leads)
         return Response(
             content=pdf_data,
             media_type="application/pdf",
-            headers={"Content-Disposition": f"attachment; filename=quarry_companies_{request_id}.pdf"}
+            headers=download_headers
         )
 
     headers = [
@@ -249,6 +279,7 @@ async def export_companies(
         "Industry", "Employee Size Estimate", "Growth", "Funding Stage", 
         "Tech Stack", "Signals", "Deep Intent Signals", "Location", 
         "Website URL", "Description", "Contact Email", "Email Status", "Email Checked At", "Region", "Field Sources",
+        "Qualification", "Reason", "Match explanation",
     ]
     rows = []
     for lead in leads:
@@ -271,6 +302,7 @@ async def export_companies(
             name, score, intent_score, intent_band, industry, employees, growth, funding, tech, signals, intent_signals,
             location, url, description, lead.get("email") or "", lead.get("email_status") or "",
             lead.get("email_checked_at") or "", lead.get("region") or "", summarize(lead.get("provenance")),
+            lead.get("qualification_status") or "", lead.get("qualification_reason") or "", lead.get("match_explanation") or "",
         ])
 
     if format == "xlsx":
@@ -278,7 +310,7 @@ async def export_companies(
         return Response(
             content=xlsx_data,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f"attachment; filename=quarry_companies_{request_id}.xlsx"}
+            headers=download_headers
         )
 
 
@@ -286,7 +318,7 @@ async def export_companies(
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=quarry_companies_{request_id}.csv"}
+        headers=download_headers
     )
 
 @router.get("/{request_id}/export/competitors")

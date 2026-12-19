@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { AlertTriangle, ArrowLeft, Building2, Gauge, Loader2, Pencil, Terminal, Users, XCircle } from 'lucide-react'
 import { Button, StatusBadge } from '../../components/kit'
-import { GlowingEffect } from '@/components/ui/glowing-effect'
 import { contactOf, matchScore } from './leadHelpers'
 
 const GLOW = {
@@ -20,44 +19,33 @@ export function summarize(leads) {
   return { companies: leads.length, contacts, average }
 }
 
-function StatCard({ icon: Icon, label, value, hint, tile }) {
+function StatCard({ icon: Icon, label, value, hint }) {
   return (
-    <li data-reveal className="relative">
-      <div className="card card-hover relative h-full p-4">
-        <GlowingEffect spread={40} glow disabled={false} proximity={64} inactiveZone={0.01} borderWidth={2} />
-        <div className="relative flex items-center gap-3">
-          <span className={clsx('flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-lg ring-1 ring-white/30', tile)}>
-            <Icon aria-hidden="true" className="h-5 w-5" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-muted">{label}</p>
-            <p className="text-2xl font-black tabular-nums tracking-tight text-ink">{value ?? <span aria-label="not available">&mdash;</span>}</p>
-          </div>
-        </div>
-        {hint && <p className="relative mt-2 text-xs text-muted">{hint}</p>}
-      </div>
+    <li data-reveal className="flex min-w-0 flex-col gap-1 px-2 py-2 sm:flex-row sm:items-center sm:gap-2 sm:px-4">
+      <Icon aria-hidden="true" className="hidden h-4 w-4 shrink-0 text-primary-700 md:block dark:text-primary-300" />
+      <span className="text-xs font-semibold text-muted">{label}</span>
+      <span className="text-lg font-bold tabular-nums text-ink sm:ml-auto">{value ?? <span aria-label="not available">&mdash;</span>}</span>
+      {hint && <span className="sr-only">{hint}</span>}
     </li>
   )
 }
 
 /** Title, glowing status chip, page-level actions and a stat strip for a run. */
-export default function RunHeader({ request, runState, leads = [], isDirect, onEdit, onToggleDetails, detailsOpen, actions }) {
+export default function RunHeader({ request, mode, runState, leads = [], isDirect, onEdit, onToggleDetails, detailsOpen, actions }) {
   const status = runState === 'partial' ? 'partial' : String(request.status || '').toLowerCase() === 'active' ? 'running' : request.status
   const glow = GLOW[String(status || '').toLowerCase()]
   const meta = [request.business_type, request.location].filter(Boolean)
   const stats = summarize(leads)
   return (
-    <header className="mb-5">
+    <header className="mb-3">
       <div data-reveal>
-        <Link to="/lead-requests" className="mb-3 inline-flex h-10 items-center gap-1.5 rounded-lg text-sm font-medium text-muted transition-colors hover:text-ink sm:h-8">
+        <Link to="/lead-requests" className="mb-1 inline-flex h-10 items-center gap-1.5 rounded-lg text-sm font-medium text-muted transition-colors hover:text-ink sm:h-8">
           <ArrowLeft aria-hidden="true" className="h-4 w-4" />
           Lead requests
         </Link>
       </div>
       <div data-reveal>
-      <div className="card relative p-5 sm:p-6">
-        <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full bg-gradient-to-br from-primary-400/25 to-accent-400/20 blur-3xl" />
-        <div aria-hidden="true" className="pointer-events-none absolute -bottom-24 -left-10 h-48 w-48 rounded-full bg-accent-400/10 blur-3xl" />
+      <div className="relative py-2">
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -66,9 +54,17 @@ export default function RunHeader({ request, runState, leads = [], isDirect, onE
                 <StatusBadge status={status} className="relative" />
               </span>
               {isDirect && <span className="rounded-full bg-head px-2.5 py-1 text-xs font-semibold text-muted ring-1 ring-inset ring-line">Direct companies</span>}
+              {mode && <span className="text-xs font-semibold text-ink">{({ quick: 'Quick', standard: 'Standard', deep: 'Deep' })[mode]} research</span>}
+              {request.time_taken != null && <span className="text-xs tabular-nums text-muted">{Math.ceil(request.time_taken)}s processing</span>}
+              {request.usage?.estimated_cost_usd != null && (
+                <span className="text-xs tabular-nums text-muted">
+                  {request.usage.search_calls} searches · {request.usage.model_calls} model calls ·
+                  {' '}${Number(request.usage.estimated_cost_usd).toFixed(3)} estimated
+                </span>
+              )}
               {meta.length > 0 && <span className="break-words text-xs font-medium text-muted">{meta.join(' · ')}</span>}
             </div>
-            <h1 className="mt-3 text-3xl font-black tracking-tight text-ink break-words">{request.title || 'Untitled request'}</h1>
+            <h1 className="mt-1.5 text-xl sm:text-2xl font-bold tracking-tight text-ink break-words">{request.title || 'Untitled request'}</h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {!isDirect && (
@@ -86,10 +82,10 @@ export default function RunHeader({ request, runState, leads = [], isDirect, onE
         </div>
       </div>
       </div>
-      <ul aria-label="Run summary" className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <StatCard icon={Building2} label="Companies" value={stats.companies} hint="found by this run" tile="bg-gradient-to-br from-primary-500 to-primary-700 shadow-primary-600/30" />
-        <StatCard icon={Users} label="Contacts" value={stats.contacts} hint={stats.companies > 0 ? `with a named decision maker` : undefined} tile="bg-gradient-to-br from-accent-500 to-accent-700 shadow-accent-600/30" />
-        <StatCard icon={Gauge} label="Average match" value={stats.average} hint={stats.average != null ? 'out of 100' : 'no match scores yet'} tile="bg-gradient-to-br from-primary-500 to-accent-600 shadow-primary-600/30" />
+      <ul aria-label="Run summary" className={clsx('mt-2 grid divide-x divide-line rounded-xl border border-line bg-surface', mode === 'quick' ? 'grid-cols-2' : 'grid-cols-3')}>
+        <StatCard icon={Building2} label="Companies" value={stats.companies} hint="found by this run" />
+        {mode !== 'quick' && <StatCard icon={Users} label="Contacts" value={stats.contacts} hint={stats.companies > 0 ? 'companies with a named buyer' : undefined} />}
+        <StatCard icon={Gauge} label="Average match" value={stats.average} hint={stats.average != null ? 'out of 100' : 'no match scores yet'} />
       </ul>
     </header>
   )
@@ -108,7 +104,7 @@ const RUN_REASONS = {
 export function RunBanner({ runState, request, leadCount, onEdit }) {
   const summary = request?.result_summary
   if (summary) {
-    const { outcome, accepted, requested, needs_review: review, reason_codes: codes = [] } = summary
+    const { outcome, accepted, requested, needs_review: review, reason_codes: codes = [], enrichment } = summary
     const failed = outcome === 'failed'
     const direct = request.request_type === 'direct_companies'
     const heading = failed ? 'This run stopped before any companies qualified'
@@ -116,11 +112,17 @@ export function RunBanner({ runState, request, leadCount, onEdit }) {
       : `${accepted} of ${requested} companies ${direct ? 'resolved' : 'qualified'}`
     const reasons = codes.map((code) => RUN_REASONS[code]).filter(Boolean)
     return (
-      <div role={failed ? 'alert' : 'status'} className="card mb-5 space-y-1 p-4">
+      <div role={failed ? 'alert' : 'status'} className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border-l-2 border-primary-500 bg-head px-3 py-2">
         <p className="text-sm font-semibold text-ink">{heading}</p>
         {failed && request.failure_reason ? <p className="text-sm text-muted">{request.failure_reason}</p>
           : reasons.map((reason) => <p key={reason} className="text-sm text-muted">{reason}</p>)}
         {review > 0 && <p className="text-sm text-muted">{review} {review === 1 ? 'company needs' : 'companies need'} review.</p>}
+        {enrichment && <p className="text-sm text-muted">
+          {enrichment.status === 'not_requested' ? 'Company research only. Buyer lookup was skipped.'
+            : `Enrichment finished for ${enrichment.completed} of ${enrichment.total} companies.`}
+          {enrichment.status === 'partial' && enrichment.pending_stages?.length > 0 &&
+            ` Incomplete stages include ${enrichment.pending_stages.map((stage) => stage.replaceAll('_', ' ')).join(', ')}.`}
+        </p>}
         {(failed || outcome === 'empty') && <Button variant="secondary" size="sm" className="mt-2" onClick={onEdit}>Edit request</Button>}
       </div>
     )

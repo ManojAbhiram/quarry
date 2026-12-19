@@ -241,10 +241,13 @@ def _extract_icp_value(dim) -> str:
 
 def _build_ideal_lead_profile(intake, icp) -> str:
     required = [f"{label}: {value.strip()}" for label, value in
-                (("Required location", icp.required_location), ("Required industry", icp.required_industry))
+                (("Required location", icp.required_location), ("Required industry", icp.required_industry),
+                 ("Required activity", icp.required_activity))
                 if value and value.strip()]
+    roles = [role.strip() for role in icp.target_roles if role.strip()]
     return (
-        f"Product Name: {intake.product_name}\n"
+        (f"Decision Makers: {', '.join(roles)}\n" if roles else "")
+        + f"Product Name: {intake.product_name}\n"
         f"One-liner: {intake.one_liner}\n"
         f"Primary Value Prop: {intake.primary_value_prop}\n"
         f"Geography: {intake.target_geographies}\n\n"
@@ -285,6 +288,9 @@ async def create_request(
 ) -> str:
     """Persist the request (new or from draft) and return the request_id."""
     request_doc = {
+        "research_mode": body.research_mode,
+        "target_roles": [role.strip() for role in body.icp_dimensions.target_roles if role.strip()],
+        "num_leads": body.num_leads or 10,
         "title": f"{body.product_intake.product_name} Lead Request",
         "business_type": body.product_intake.product_category,
         "target_location": body.product_intake.target_geographies,
@@ -297,7 +303,7 @@ async def create_request(
 
     async with pipeline_handoff(request_id, user_id):
         try:
-            await upsert_product_intake(request_id, body.product_intake.model_dump())
+            await upsert_product_intake(request_id, {**body.product_intake.model_dump(), "num_leads": body.num_leads or 10})
         except Exception as exc:
             logger.warning("product_intake upsert failed for request %s: %s", request_id, exc)
 
@@ -327,6 +333,7 @@ async def create_direct_companies_request(
         title = f"{first}{f' +{extra} more' if extra > 0 else ''} — Decision Makers"
 
     request_doc = {
+        "research_mode": body.research_mode,
         "title": title,
         "business_type": "",
         "target_location": "",

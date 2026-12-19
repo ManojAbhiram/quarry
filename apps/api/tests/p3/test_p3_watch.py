@@ -139,6 +139,7 @@ async def test_employer_careers_link_uses_stable_job_ids(db, fakes):
 
 async def test_news_is_classified_and_only_funding_style_items_become_signals(api, signup, fakes):
     _, uid = await signup()
+    await signals.set_news_preference(uid, True)
     fakes.feeds.xml = rss("Acme in the news")
     assert await signals.scan_news(uid, "acme.test", "Acme") == []  # baseline
     fakes.feeds.xml = rss("Acme in the news", "Acme raises $20M Series B", "Acme hosts a picnic", "Acme launches Pro tier")

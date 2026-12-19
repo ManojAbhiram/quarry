@@ -44,6 +44,7 @@ def database_status(source: Path) -> dict:
             SELECT coalesce(sum(cost_usd), 0), coalesce(sum(json_extract(data, '$.serper_calls')), 0),
                    coalesce(sum(json_extract(data, '$.llm_calls')), 0)
             FROM usage_events WHERE julianday(created_at) >= julianday('now', '-1 day')
+                AND coalesce(json_extract(data, '$.estimated'), 0) = 0
         """).fetchone()
         held_sends = db.execute("""
             SELECT count(*) FROM outreach_enrollments WHERE status = 'active' AND (

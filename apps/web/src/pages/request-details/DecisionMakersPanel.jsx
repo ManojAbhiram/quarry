@@ -4,7 +4,8 @@ import { Download, Loader2, RefreshCw, Users } from 'lucide-react'
 import { api } from '../../api'
 import { decorateDecisionMakerContacts } from '../../utils/decisionMakers'
 import { Button, EmptyState, ErrorState, useToast } from '../../components/kit'
-import { leadKey, matchScore, PAGE_SIZE, pageSlice } from './leadHelpers'
+import { leadKey, leadName, matchScore, PAGE_SIZE, pageSlice } from './leadHelpers'
+import { domainOf } from './signals'
 import { Dash, EmailStatusBadge, ExtLink, ScoreBar, SearchInput, SelectFilter, Tag } from './ui'
 import { formatChecked } from './emailStatus'
 import Provenance from '../../components/Provenance'
@@ -54,11 +55,16 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   const [exporting, setExporting] = useState(false)
   const [sequences, setSequences] = useState([])
   const [hasFinder, setHasFinder] = useState(false)
+  const [canFallback, setCanFallback] = useState(false)
+  const [allowFallback, setAllowFallback] = useState(false)
   const [lookupStatus, setLookupStatus] = useState({})
   useEffect(() => {
     let active = true
     enrichApi.keys().then((r) => {
-      if (active) setHasFinder(Boolean(r?.providers?.some((p) => ['hunter', 'pdl'].includes(p.provider) && p.byo_key)))
+      if (!active) return
+      const finders = ['hunter', 'pdl'].filter((id) => r?.providers?.some((p) => p.provider === id && p.byo_key))
+      setHasFinder(finders.length > 0)
+      setCanFallback(finders.length === 2)
     }).catch(() => {})
     return () => { active = false }
   }, [])
@@ -70,11 +76,12 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   const hasServerData = Object.keys(dmDataMap).length > 0
   const lead = leads.find((l) => leadKey(l) === selectedCompany) || leads[0]
   const leadId = lead?.id || lead?._id
-  const company = lead ? leadKey(lead) : selectedCompany
+  const company = leadName(lead)
+  const key = leadKey(lead)
 
   const contacts = useMemo(
-    () => decorateDecisionMakerContacts((hasServerData ? dmDataMap[company] : null) ?? lead?.decision_makers ?? [], { leadMatchScore: lead?.match_score, personaOptions }),
-    [hasServerData, dmDataMap, company, lead, personaOptions],
+    () => decorateDecisionMakerContacts((hasServerData ? dmDataMap[key] : null) ?? lead?.decision_makers ?? [], { leadMatchScore: lead?.match_score, personaOptions }),
+    [hasServerData, dmDataMap, key, lead, personaOptions],
   )
 
   const countFor = (l) => (hasServerData ? dmDataMap[leadKey(l)]?.length : null) ?? l.decision_makers?.length ?? 0
@@ -92,7 +99,14 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   const { visible, remaining } = pageSlice(shown, page)
   const reset = (fn) => (v) => { fn(v); setPage(1) }
 
-  const companyList = leads.filter((l) => leadKey(l).toLowerCase().includes(companySearch.toLowerCase()))
+  const companyLabel = (l) => [leadName(l), domainOf(l.url) || l.location].filter(Boolean).join(' · ')
+  const companyList = leads.filter((l) => companyLabel(l).toLowerCase().includes(companySearch.toLowerCase()))
+  const chooseCompany = (id) => {
+    onSelectCompany(id)
+    setSelected([])
+    setAllowFallback(false)
+    setPage(1)
+  }
   const toggle = (key) => setSelected(selected.includes(key) ? selected.filter((n) => n !== key) : [...selected, key])
   const allSelected = visible.length > 0 && visible.every((c) => selected.includes(contactKey(c)))
 
@@ -106,7 +120,10 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
     let message
     try {
       if (find) {
-        const result = (await enrichApi.findWorkEmail(leadId, id)).results?.[0]
+        const response = canFallback && allowFallback
+          ? await enrichApi.findWorkEmail(leadId, id, true)
+          : await enrichApi.findWorkEmail(leadId, id)
+        const result = response.results?.[0]
         message = result?.found ? `Work email found using ${result.email_source || result.provider}.` : lookupReasons[result?.reason] || lookupReasons.no_match
         if (result?.found) await onRefresh()
       } else {
@@ -165,7 +182,7 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
         <div>
           <label className="lg:hidden">
             <span className="mb-1 block text-xs text-muted">Company</span>
-            <SelectFilter label="Company" value={company || ''} onChange={(v) => { onSelectCompany(v); setPage(1) }} options={leads.map((l) => ({ value: leadKey(l), label: `${leadKey(l)} (${countFor(l)})` }))} className="w-full" />
+            <SelectFilter label="Company" value={key} onChange={chooseCompany} options={leads.map((l) => ({ value: leadKey(l), label: `${companyLabel(l)} (${countFor(l)})` }))} className="w-full" />
           </label>
           <div className="hidden rounded-lg border border-line bg-surface lg:block">
             <div className="border-b border-line p-2">
@@ -173,12 +190,12 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
             </div>
             <ul className="max-h-[32rem] overflow-y-auto p-1">
               {companyList.map((l) => {
-                const name = leadKey(l)
-                const active = name === company
+                const id = leadKey(l)
+                const active = id === key
                 return (
-                  <li key={l._originalIndex}>
-                    <button type="button" aria-current={active || undefined} onClick={() => { onSelectCompany(name); setPage(1) }} className={clsx('flex min-h-10 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-sm', active ? 'bg-primary-50 font-semibold text-primary-800 dark:bg-primary-950/60 dark:text-primary-300' : 'text-ink hover:bg-head')}>
-                      <span className="min-w-0 break-words">{name}</span>
+                  <li key={id}>
+                    <button type="button" aria-current={active || undefined} onClick={() => chooseCompany(id)} className={clsx('flex min-h-10 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-sm', active ? 'bg-primary-50 font-semibold text-primary-800 dark:bg-primary-950/60 dark:text-primary-300' : 'text-ink hover:bg-head')}>
+                      <span className="min-w-0 break-words">{companyLabel(l)}</span>
                       <span className="shrink-0 text-xs tabular-nums text-muted">{countFor(l)} · {Math.round(matchScore(l))}</span>
                     </button>
                   </li>
@@ -200,6 +217,12 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
             </label>
           </div>
 
+          {canFallback && contacts.some((c) => !c.email) && (
+            <label className="mb-3 flex items-center gap-2 rounded-lg bg-head p-3 text-sm text-ink">
+              <input type="checkbox" checked={allowFallback} onChange={(e) => setAllowFallback(e.target.checked)} className="h-4 w-4 shrink-0 accent-primary-600" />
+              Try People Data Labs if Hunter cannot confirm a work email. This may use an extra credit for each lookup.
+            </label>
+          )}
           {dmError ? (
             <div className="rounded-lg border border-line bg-surface"><ErrorState title="Could not load decision makers" message={dmError} onRetry={onRefresh} /></div>
           ) : dmLoading && contacts.length === 0 ? (
@@ -231,6 +254,13 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-ink break-words">{c.name}</p>
                           <p className="text-xs text-muted break-words">{c.title || <Dash />}</p>
+                          {c.snippet && (
+                            <details className="mt-1 max-w-lg text-xs text-muted">
+                              <summary className="cursor-pointer font-medium text-ink">Role context</summary>
+                              <p className="mt-1 break-words leading-5">{c.snippet}</p>
+                              <p className="mt-1">Check the source for recent changes before contacting this person.</p>
+                            </details>
+                          )}
                           <p className="mt-0.5 flex flex-wrap gap-x-3 text-xs">
                             {email ? <a href={`mailto:${email}`} className="break-all text-primary-700 hover:underline dark:text-primary-300">{email}</a> : <span className="text-muted">No email</span>}
                             <ExtLink href={c.linkedin_url}>LinkedIn</ExtLink>

@@ -52,7 +52,9 @@ export default function UsageCard({ className, dashboard = false }) {
             </div>
           </dl>
           <p className="text-xs text-muted">
-            {count(data.search_calls)} searches and {count(data.llm_calls)} model calls so far, {count(data.samples)} sample {data.samples === 1 ? 'run' : 'runs'}. Spend is an estimate at about {unitUsd(data.unit_prices.search_call_usd)} per search and {unitUsd(data.unit_prices.llm_call_usd)} per model call.
+            {count(data.search_calls)} searches and {count(data.llm_calls)} model calls so far, {count(data.samples)} sample {data.samples === 1 ? 'run' : 'runs'}. Spend is an estimate at about {unitUsd(data.unit_prices.search_call_usd)} per search and {unitUsd(data.unit_prices.llm_call_usd)} per model call when token pricing is unavailable.
+            {!!data.priced_model_calls && ` ${count(data.priced_model_calls)} calls priced from reported token counts.`}
+            {!!data.finder_calls && ` ${count(data.finder_calls)} finder lookups. ${count(data.unpriced_finder_calls)} lacked rates and are excluded from cost.`}
           </p>
           {!!data.recent?.length && !dashboard && (
             <div>
@@ -60,7 +62,8 @@ export default function UsageCard({ className, dashboard = false }) {
               <ul className="mt-2 space-y-2 text-sm text-muted">
                 {data.recent.map((entry, index) => (
                   <li key={`${entry.created_at}-${index}`}>
-                    <span>{new Date(entry.created_at).toLocaleString()} · {unitUsd(entry.cost_usd)} estimated</span>
+                    <span>{new Date(entry.created_at).toLocaleString()} · {entry.kind === 'finder' && 'Contact lookup · '}{entry.unpriced ? 'Price unavailable' : `${unitUsd(entry.cost_usd)} estimated`}
+                      {entry.forecast_usd != null && ` (launch forecast ${unitUsd(entry.forecast_usd)})`}</span>
                     <ul>
                       {Object.entries(entry.providers || {}).map(([provider, totals]) => (
                         <li key={provider}>
