@@ -1,18 +1,8 @@
 import { useState } from 'react'
 import clsx from 'clsx'
+import { domainOf } from '../utils/website'
 
-/** Bare hostname from a URL or domain string ("https://www.acme.io/x" -> "acme.io"); '' if unusable. */
-export function domainOf(value) {
-  if (!value || typeof value !== 'string') return ''
-  const raw = value.trim()
-  if (!raw || /^(n\/?a|none|null|unknown|-)$/i.test(raw)) return ''
-  try {
-    const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase().replace(/^www\./, '')
-    return host.includes('.') ? host : ''
-  } catch {
-    return ''
-  }
-}
+export { domainOf }
 
 /** Logo sources tried in order. The first returns a 404 when a site has no icon, so we fall through cleanly. */
 const sources = (domain) => [

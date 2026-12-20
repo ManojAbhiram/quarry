@@ -40,7 +40,8 @@ async def get_session_by_token_hash(token_hash: str) -> Optional[dict]:
     return session
 
 
-async def rotate_session(user_id: str, old_hash: str, new_hash: str, expires_at: datetime) -> bool:
+async def rotate_session(user_id: str, old_hash: str, new_hash: str) -> bool:
+    """Consume the old refresh token once without extending the sign-in deadline."""
     async with engine.session() as session, session.begin():
         result = await session.execute(
             update(UserSession)
@@ -49,7 +50,7 @@ async def rotate_session(user_id: str, old_hash: str, new_hash: str, expires_at:
                 UserSession.token_hash == old_hash,
                 UserSession.expires_at > datetime.utcnow(),
             )
-            .values(token_hash=new_hash, expires_at=expires_at)
+            .values(token_hash=new_hash)
         )
         return result.rowcount == 1
 

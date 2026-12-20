@@ -31,6 +31,11 @@ CI (`.github/workflows/ci.yml`) runs the same two commands plus the web lint, vi
 
 ## Authentication
 
+* Sessions end 10 minutes after sign-in, including Google sign-in and registration.
+  Refreshing tokens or reloading the page keeps the original deadline. The signed-in user
+  returned by login, registration and `GET /api/users/me` includes `session_seconds_remaining`.
+  `SESSION_TIMEOUT_MINUTES` replaces `ACCESS_TOKEN_EXPIRE_MINUTES` and `REFRESH_TOKEN_EXPIRE_DAYS`.
+  Sessions issued before this change require a new sign-in.
 * Login, register, refresh and the Google callback set three cookies: `quarry_access` (HttpOnly, JWT),
   `quarry_refresh` (HttpOnly, JWT, path `/api/auth`) and `quarry_csrf` (readable, random).
 * Browsers authenticate with the cookies. Unsafe requests (anything but GET/HEAD/OPTIONS) must echo the
@@ -135,6 +140,7 @@ See `.env.example` for the full annotated list. The ones that matter most:
 | `GROQ_API_KEY`, `OPENROUTER_API_KEY`, ... | per provider | none | Provider keys read by LiteLLM |
 | `ALLOWED_ORIGINS` | no | `http://localhost:3000,http://localhost:5173` | CORS origins (credentials allowed) |
 | `FRONTEND_URL` | no | `http://localhost:3000` | Post-login and password-reset redirects |
+| `SESSION_TIMEOUT_MINUTES` | no | `10` | Lifetime of the session and both JWTs, in minutes |
 | `COOKIE_SECURE`, `COOKIE_SAMESITE`, `COOKIE_DOMAIN` | no | see above | Session cookie attributes |
 | `JOB_WORKER_CONCURRENCY`, `JOB_POLL_INTERVAL_SECONDS`, `JOB_MAX_ATTEMPTS` | no | 4, 1.0, 3 | Job worker tuning |
 | `ICP_FILTER_ENABLED`, `ICP_SCORE_THRESHOLD` | no | false, 60 | Optional score filter |

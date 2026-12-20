@@ -41,20 +41,20 @@ def new_csrf_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> str:
+def set_auth_cookies(response: Response, access_token: str, refresh_token: str, *, max_age: int) -> str:
     """Attach the session cookies to `response`; returns the CSRF token that was issued."""
     csrf = new_csrf_token()
     common = _common()
     response.set_cookie(
-        ACCESS_COOKIE, access_token, max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        ACCESS_COOKIE, access_token, max_age=max_age,
         httponly=True, path="/", **common,
     )
     response.set_cookie(
-        REFRESH_COOKIE, refresh_token, max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        REFRESH_COOKIE, refresh_token, max_age=max_age,
         httponly=True, path=_auth_path(), **common,
     )
     response.set_cookie(
-        CSRF_COOKIE, csrf, max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        CSRF_COOKIE, csrf, max_age=max_age,
         httponly=False, path="/", **common,
     )
     return csrf

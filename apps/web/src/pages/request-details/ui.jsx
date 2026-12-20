@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { motion, MotionConfig, useReducedMotion } from 'motion/react'
 import { Check, CircleHelp, Info, Search, X, AlertTriangle, XCircle } from 'lucide-react'
 import { emailStatus, formatChecked, statusTitle } from './emailStatus'
+import WebsiteLink from '../../components/WebsiteLink'
 
 /**
  * A side panel over the page. Escape and a click on the backdrop close it; focus moves into the panel when it
@@ -208,10 +209,9 @@ export function Tag({ children, className }) {
 }
 
 export function ExtLink({ href, children, className }) {
-  if (!href) return null
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className={clsx('text-primary-700 hover:underline dark:text-primary-300', className)}>
+    <WebsiteLink href={href} onClick={(e) => e.stopPropagation()} className={clsx('text-primary-700 hover:underline dark:text-primary-300', className)}>
       {children}
-    </a>
+    </WebsiteLink>
   )
 }

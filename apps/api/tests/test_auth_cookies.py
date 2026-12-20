@@ -1,9 +1,12 @@
 """HttpOnly cookie sessions, CSRF double-submit, Bearer fallback, and the removed X-User-Id bypass."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import httpx
+import jwt
 import pytest
 
+from app.core.config import settings
 from app.core.cookies import ACCESS_COOKIE, CSRF_COOKIE, CSRF_HEADER, REFRESH_COOKIE
 
 BODY = {"email": "c@t.com", "name": "C", "password": "Passw0rd!x", "org_name": "Org", "org_domain": "c.test"}
@@ -19,6 +22,44 @@ async def api(db):
 
 def _set_cookie_headers(resp):
     return resp.headers.get_list("set-cookie")
+
+
+async def test_session_deadline_survives_reload_and_rotation(api, monkeypatch):
+    from app.db.user_sessions import get_session_by_token_hash
+    from app.services import auth
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_utc.astimezone(tz)
+
+    Clock.now_utc = Clock.fromtimestamp(datetime.now(timezone.utc).timestamp(), timezone.utc).replace(microsecond=0)
+    monkeypatch.setattr(auth, "datetime", Clock)
+    monkeypatch.setattr(jwt.api_jwt, "datetime", Clock)
+    deadline = Clock.now_utc + timedelta(minutes=10)
+
+    async def check_session(resp, seconds):
+        assert all(f"Max-Age={seconds};" in cookie for cookie in _set_cookie_headers(resp))
+        for kind in ("access", "refresh"):
+            token = resp.json()[f"{kind}_token"]
+            claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+            assert claims["exp"] == deadline.timestamp()
+        row = await get_session_by_token_hash(auth.hash_token(resp.json()["refresh_token"]))
+        assert row["expires_at"] == deadline.replace(tzinfo=None)
+
+    signup = await api.post("/api/auth/register", json=BODY)
+    await check_session(signup, 600)
+    login = await api.post("/api/auth/login", json={"email": BODY["email"], "password": BODY["password"]})
+    await check_session(login, 600)
+    assert login.json()["user"]["session_seconds_remaining"] == 600
+    Clock.now_utc += timedelta(minutes=9)
+    assert (await api.get("/api/users/me")).json()["session_seconds_remaining"] == 60
+    refreshed = await api.post("/api/auth/refresh", json={"refresh_token": login.json()["refresh_token"]})
+    await check_session(refreshed, 60)
+
+    Clock.now_utc = deadline
+    assert (await api.get("/api/users/me")).status_code == 401
+    assert (await api.post("/api/auth/refresh", json={"refresh_token": refreshed.json()["refresh_token"]})).status_code == 401
 
 
 async def test_register_sets_httponly_session_cookies_and_readable_csrf(api):
@@ -210,7 +251,8 @@ async def test_google_redirect_flow_keeps_tokens_out_of_the_url(api, monkeypatch
     loc = r.headers["location"]
     assert "access_token" not in loc and "refresh_token" not in loc and "login=success" in loc
     assert ACCESS_COOKIE in "".join(_set_cookie_headers(r))
-    assert (await api.get("/api/users/me")).status_code == 200
+    assert all("Max-Age=600;" in cookie for cookie in _set_cookie_headers(r))
+    assert 590 <= (await api.get("/api/users/me")).json()["session_seconds_remaining"] <= 600
 
 
 def test_only_one_google_callback_route_is_registered():

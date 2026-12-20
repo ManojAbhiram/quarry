@@ -12,12 +12,23 @@ from urllib.parse import urlparse
 
 
 def normalize_url(url: str) -> str:
-    """Prepend https:// if no scheme is present."""
-    if not url:
+    """Keep explicit HTTP(S) and default bare or protocol-relative websites to HTTPS."""
+    raw = (url or "").strip()
+    if not raw or "\\" in raw or any(c.isspace() for c in raw):
         return ""
-    if not url.startswith(("http://", "https://")):
-        return f"https://{url}"
-    return url
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    elif not re.match(r"^[a-z][a-z0-9+.-]*://", raw, re.I):
+        raw = "https://" + raw
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return ""
+        if parsed.netloc.endswith(":") or parsed.port == 0:
+            return ""
+    except ValueError:
+        return ""
+    return parsed.geturl()
 
 
 def utc_now_iso() -> str:
@@ -35,18 +46,7 @@ def extract_canonical_domain(url: str) -> str:
     """Extract the bare domain from a URL, stripping www/scheme/path/port."""
     if not url:
         return ""
-    candidate = url.strip()
-    if "://" not in candidate:
-        candidate = "https://" + candidate
-    try:
-        parsed = urlparse(candidate)
-        host = (parsed.netloc or "").lower().strip()
-        if host.startswith("www."):
-            host = host[4:]
-        host = host.split(":")[0]
-        return host
-    except Exception:
-        return url.strip().lower()
+    return canonical_host(url)
 
 
 def canonical_host(url: str) -> str:
@@ -60,29 +60,18 @@ def canonical_host(url: str) -> str:
         return ""
 
     candidate = url.strip()
-    if not candidate:
+    if not re.match(r"^(?:https?:)?//", candidate, re.I):
+        candidate = "//" + candidate
+    try:
+        return (urlparse(candidate).hostname or "").removeprefix("www.")
+    except ValueError:
         return ""
-
-    parsed = urlparse(candidate if "://" in candidate else f"https://{candidate}")
-    host = (parsed.netloc or "").lower().strip()
-    if not host and parsed.path and "." in parsed.path and "/" not in parsed.path:
-        host = parsed.path.lower().strip()
-
-    if host.startswith("www."):
-        host = host[4:]
-
-    if "@" in host:
-        host = host.split("@", 1)[1]
-    if ":" in host:
-        host = host.split(":", 1)[0]
-
-    return host
 
 
 def canonical_website(url: str) -> str:
-    """Build a canonical https:// URL from a raw URL string."""
-    host = canonical_host(url)
-    return f"https://{host}" if host else (url or "").strip()
+    """Keep the actual website origin for fetching. Only identity matching strips www and ports."""
+    parsed = urlparse(normalize_url(url))
+    return f"{parsed.scheme}://{parsed.netloc.lower()}" if parsed.hostname else ""
 
 
 def clean_company_name(name: str) -> str:
@@ -130,9 +119,8 @@ def normalize_urls_list(raw: str) -> List[str]:
     """Split a comma/newline-separated string of URLs and prepend scheme if missing."""
     urls = []
     for token in raw.replace(",", "\n").split("\n"):
-        token = token.strip()
-        if token:
-            urls.append(token if token.startswith("http") else f"https://{token}")
+        if url := normalize_url(token):
+            urls.append(url)
     return urls
 
 

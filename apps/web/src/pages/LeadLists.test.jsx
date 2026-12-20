@@ -27,7 +27,7 @@ const DETAIL = {
   ...LISTS[0],
   leads: [
     { id: 'a', title: 'Acme Corp', url: 'https://acme.test', email: 'x@acme.test', email_verified: true, email_confidence: 'high', match_score: 81.4 },
-    { id: 'b', title: 'Globex', url: 'https://globex.test' },
+    { id: 'b', title: 'Globex', url: 'globex.test' },
   ],
 }
 
@@ -126,6 +126,7 @@ describe('LeadLists', () => {
     setup()
     await user.click(await screen.findByRole('button', { name: /^Pilot shortlist/ }))
     expect(await screen.findByText('Acme Corp')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open Globex' })).toHaveAttribute('href', 'https://globex.test')
     expect(screen.getByText('Verified')).toBeInTheDocument()
     await user.click(screen.getByRole('checkbox', { name: 'Select Globex' }))
     await user.click(screen.getByRole('button', { name: /remove 1 selected/i }))

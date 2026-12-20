@@ -8,16 +8,7 @@ export const SIGNAL_KINDS = {
 
 export const signalLabel = (kind) => SIGNAL_KINDS[kind] || (kind ? kind[0].toUpperCase() + kind.slice(1) : 'Signal')
 
-/** Same normalisation as the API (app.watch.signals.domain_of): lower-case host without a leading www. */
-export function domainOf(url) {
-  if (!url || typeof url !== 'string') return ''
-  try {
-    const host = new URL(url.includes('//') ? url : `//${url}`, 'http://x').hostname.toLowerCase()
-    return host.startsWith('www.') ? host.slice(4) : host
-  } catch {
-    return ''
-  }
-}
+export { domainOf } from '../../utils/website'
 
 /** "Nov 9" style date, or '' when missing or invalid. */
 export function signalDate(iso) {

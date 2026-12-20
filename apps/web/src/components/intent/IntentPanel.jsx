@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { ChevronDown, ChevronUp, ExternalLink, RefreshCw, Sparkles } from 'lucide-react'
 import { api } from '../../api'
 import { Button } from '../kit'
+import WebsiteLink from '../WebsiteLink'
 
 // Intent bands as text plus a tint (never colour alone).
 const BAND_TONE = {
@@ -90,11 +91,9 @@ function SignalTimeline({ signals, maxVisible = 5 }) {
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
               <span>{SIGNAL_LABEL[signal.type] || 'Signal'}</span>
               <span className="tabular-nums">+{signal.weight} pts</span>
-              {signal.url && (
-                <a href={signal.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary-700 hover:underline dark:text-primary-300">
-                  <ExternalLink aria-hidden="true" className="h-3 w-3" /> View source
-                </a>
-              )}
+              <WebsiteLink href={signal.url} className="inline-flex items-center gap-1 text-primary-700 hover:underline dark:text-primary-300">
+                <ExternalLink aria-hidden="true" className="h-3 w-3" /> View source
+              </WebsiteLink>
             </div>
           </li>
         ))}

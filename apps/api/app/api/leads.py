@@ -11,7 +11,7 @@ from app.db.leads import get_lead_for_user, update_lead_fields
 from app.db.requests import get_request_by_id
 from app.db.signals import save_intent_analysis
 from app.db.users import get_user_serper_key
-from app.services.auth import get_current_user
+from app.services.auth import get_current_user, session_seconds_remaining
 from app.services.serper import current_serper_key
 from app.services.leads import (
     get_decision_makers_service,
@@ -44,7 +44,7 @@ async def stream_request_status(
     terminal = {"completed", "failed"}
 
     async def event_generator():
-        while True:
+        while session_seconds_remaining(request.state.session_expires_at):
             if await request.is_disconnected():
                 break
             try:

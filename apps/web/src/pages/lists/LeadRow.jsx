@@ -5,6 +5,7 @@ import { EmailStatusBadge } from '../request-details/ui'
 import { api } from '../../api'
 import { useToast } from '../../components/kit'
 import CompanyLogo from '../../components/CompanyLogo'
+import WebsiteLink from '../../components/WebsiteLink'
 
 const ICON_BTN = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-muted transition-colors hover:bg-head hover:text-ink disabled:opacity-50'
 
@@ -65,11 +66,9 @@ export default function LeadRow({ lead, selected, onToggleSelect, onRemove }) {
             {verifying ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <BookmarkCheck aria-hidden="true" className="h-4 w-4" />}
           </button>
         )}
-        {lead.url && (
-          <a href={lead.url} target="_blank" rel="noreferrer" aria-label={`Open ${label}`} className={ICON_BTN}>
-            <ExternalLink aria-hidden="true" className="h-4 w-4" />
-          </a>
-        )}
+        <WebsiteLink href={lead.url || lead.website} aria-label={`Open ${label}`} className={ICON_BTN}>
+          <ExternalLink aria-hidden="true" className="h-4 w-4" />
+        </WebsiteLink>
         <button type="button" onClick={() => onRemove(lead)} aria-label={`Remove ${label} from list`} className={clsx(ICON_BTN, 'hover:bg-bad-soft hover:text-bad')}>
           <Trash2 aria-hidden="true" className="h-4 w-4" />
         </button>

@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { motion, useReducedMotion } from 'motion/react'
 import { Link2 } from 'lucide-react'
+import { domainOf } from '../utils/website'
+import WebsiteLink from './WebsiteLink'
 
 const METHODS = {
   page_scrape: 'Read from the company page',
@@ -70,12 +72,6 @@ export default function Provenance({ provenance, field, label = 'this value', cl
 
   if (!info) return null
   const when = formatWhen(info.retrieved_at)
-  let host = info.source_url
-  try {
-    host = new URL(info.source_url).hostname.replace(/^www\./, '')
-  } catch {
-    /* keep the raw value */
-  }
 
   return (
     <span
@@ -113,9 +109,9 @@ export default function Provenance({ provenance, field, label = 'this value', cl
           className="absolute left-0 top-full z-20 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-surface p-3 text-left shadow-lift"
         >
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">{EVIDENCE_STATES[info.evidence_status] || 'Source reference'}</p>
-          {info.source_url && <a href={info.source_url} target="_blank" rel="noopener noreferrer" className="mt-0.5 block break-all text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300">
-            {host}
-          </a>}
+          <WebsiteLink href={info.source_url} className="mt-0.5 block break-all text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300">
+            {domainOf(info.source_url)}
+          </WebsiteLink>
           {info.source_url && <p className="break-all text-xs text-muted">{info.source_url}</p>}
           {info.evidence_text && <blockquote className="mt-2 break-words text-xs text-ink">{info.evidence_text}</blockquote>}
           {METHODS[info.method] && <p className="mt-2 text-xs text-ink">{METHODS[info.method]}</p>}

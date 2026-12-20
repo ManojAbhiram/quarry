@@ -3,6 +3,7 @@ import { BellRing, Plus, Radar, RefreshCw } from 'lucide-react'
 import { watchApi } from '../api.p3'
 import { Button, EmptyState, Field, PageHeader, useToast } from '../components/kit'
 import { Loadable, Pill, Section } from './p3/ui'
+import WebsiteLink from '../components/WebsiteLink'
 
 const KIND_TONE = { hiring: 'info', funding: 'ok', tech: 'warn', news: 'info' }
 const CHANNEL_NAMES = { email: 'Email', slack: 'Slack', webhook: 'Webhook' }
@@ -141,9 +142,9 @@ function Signals() {
               <Pill tone={KIND_TONE[s.kind] || 'info'}>{s.kind}</Pill>
               <div className="min-w-0 flex-1">
                 <span className="font-semibold text-ink">{s.domain}</span> <span className="text-muted break-words">{s.summary}</span>
-                {/^https?:\/\//i.test(s.source_url || '') && (
+                {s.source_url && (
                   <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted">
-                    <a className="underline" href={s.source_url} target="_blank" rel="noreferrer">{SOURCE_NAMES[s.source_kind] || 'Source'}</a>
+                    <WebsiteLink className="underline" href={s.source_url}>{SOURCE_NAMES[s.source_kind] || 'Source'}</WebsiteLink>
                     {s.observed_at && <span>Observed <Timestamp value={s.observed_at} /></span>}
                   </div>
                 )}

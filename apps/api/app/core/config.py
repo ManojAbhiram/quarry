@@ -34,8 +34,9 @@ class Settings:
     DATA_ENCRYPTION_ACTIVE_KEY: str = os.getenv("DATA_ENCRYPTION_ACTIVE_KEY", "")
     DATA_ENCRYPTION_LEGACY_KEY: str = os.getenv("DATA_ENCRYPTION_LEGACY_KEY", "")
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
-    REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+    SESSION_TIMEOUT_MINUTES: int = int(os.getenv("SESSION_TIMEOUT_MINUTES", "10"))
+    if SESSION_TIMEOUT_MINUTES <= 0:
+        raise ValueError("SESSION_TIMEOUT_MINUTES must be positive")
 
     # Auth cookies. Secure defaults to on whenever the frontend is served over https. SameSite=lax is right when the
     # SPA and API share a site (localhost ports, or sibling subdomains with COOKIE_DOMAIN set); use "none" only for a

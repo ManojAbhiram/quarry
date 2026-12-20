@@ -62,7 +62,7 @@ async def origin(tmp_path, monkeypatch):
             "url": "https://evidence.example/", "enrichment_status": "enriched",
             "qualification_status": "accepted", "match_score": 80,
             "provenance": {"company_name": {
-                "source_url": "https://evidence.example/about",
+                "source_url": "evidence.example/about",
                 "evidence_text": "Evidence Fixture provides commercial scheduling.",
                 "evidence_status": "observed", "method": "page_scrape",
             }},
@@ -124,6 +124,19 @@ async def signup(page, workspace, handle, website=None):
     await page.get_by_role("button", name="Create account").click()
     await page.get_by_role("button", name="Skip tour").click()
     await expect(page.get_by_role("dialog")).to_have_count(0)
+
+
+async def test_open_workspace_returns_to_login_at_session_timeout(origin):
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        page = await browser.new_page(base_url=origin, reduced_motion="reduce")
+        await page.clock.install()
+        await signup(page, "Session fixture", "timed")
+        await expect(page).to_have_url(re.compile(r"/lead-requests$"))
+        await page.clock.fast_forward(600_000)
+        await expect(page).to_have_url(re.compile(r"/login$"))
+        assert await page.evaluate("localStorage.getItem('session')") is None
+        await browser.close()
 
 
 async def test_pilot_signup_website_is_optional_and_privacy_contact_is_public(origin, monkeypatch):
@@ -328,6 +341,9 @@ async def test_two_accounts_share_a_browser_launched_request_and_list(origin):
             await expect(evidence_drawer.get_by_role("button", name="Close", exact=True)).to_be_focused()
             source_button = evidence_drawer.get_by_role("button", name="Where the company name came from")
             await source_button.press("Enter")
+            await expect(evidence_drawer.get_by_role("link", name="evidence.example", exact=True)).to_have_attribute(
+                "href", "https://evidence.example/about",
+            )
             await expect(evidence_drawer.get_by_text("Evidence Fixture provides commercial scheduling.")).to_be_visible()
             assert 'dialog "Source for the company name"' in await evidence_drawer.aria_snapshot()
             await owner.keyboard.press("Escape")

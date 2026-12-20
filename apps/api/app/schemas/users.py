@@ -11,6 +11,7 @@ class UserOut(BaseModel):
     job_title: Optional[str] = None
     phone: Optional[str] = None
     onboarding: dict | None = None
+    session_seconds_remaining: int | None = None
 
 
 class AuthResponse(BaseModel):
@@ -39,7 +40,7 @@ class SerperKeyStatus(BaseModel):
 
 
 
-def user_to_out(doc: dict) -> UserOut:
+def user_to_out(doc: dict, *, session_seconds_remaining: int | None = None) -> UserOut:
     org_id = doc.get("org_id")
     return UserOut(
         id=str(doc["_id"]),
@@ -50,4 +51,5 @@ def user_to_out(doc: dict) -> UserOut:
         job_title=doc.get("job_title"),
         phone=doc.get("phone"),
         onboarding=doc.get('onboarding'),
+        session_seconds_remaining=session_seconds_remaining,
     )

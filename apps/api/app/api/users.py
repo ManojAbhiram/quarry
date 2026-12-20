@@ -1,9 +1,9 @@
-from fastapi import APIRouter, HTTPException, Depends, status
+from fastapi import APIRouter, HTTPException, Depends, Request, status
 
 from app.core.security_crypto import encrypt_secret, decrypt_secret, mask_secret
 from app.db.erasure import erase_user_data
 from app.db.users import check_email_conflict, get_user_by_id, update_user
-from app.services.auth import get_current_user
+from app.services.auth import get_current_user, session_seconds_remaining
 from app.teams.store import TeamError
 from app.schemas import (
     UserOut,
@@ -17,8 +17,9 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 
 @router.get("/me", response_model=UserOut)
-async def get_me(current_user: dict = Depends(get_current_user)):
-    return user_to_out(current_user)
+async def get_me(request: Request, current_user: dict = Depends(get_current_user)):
+    remaining = session_seconds_remaining(request.state.session_expires_at)
+    return user_to_out(current_user, session_seconds_remaining=remaining)
 
 
 @router.put("/me", response_model=UserOut)

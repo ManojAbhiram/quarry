@@ -5,11 +5,13 @@ import uuid
 import bcrypt
 import jwt
 from jwt import InvalidTokenError
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from app.core.config import settings
-from app.core.cookies import ACCESS_COOKIE, check_csrf
+from app.core.cookies import ACCESS_COOKIE, check_csrf, set_auth_cookies
+from app.db.user_sessions import create_session
+from app.schemas.users import AuthResponse, user_to_out
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -19,8 +21,20 @@ def _decode_token(token: str) -> dict:
     return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM], options={"require": ["sub", "exp"]})
 
 
-def refresh_token_expiry() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+def _now() -> int:
+    return int(datetime.now(timezone.utc).timestamp())
+
+
+def session_seconds_remaining(expires_at: int) -> int:
+    return max(0, expires_at - _now())
+
+
+def _decode_session_token(token: str) -> dict:
+    payload = _decode_token(token)
+    # Legacy sessions had no issue time and could remain valid for days after rollout.
+    if "iat" not in payload or payload["exp"] - payload["iat"] > settings.SESSION_TIMEOUT_MINUTES * 60:
+        raise InvalidTokenError("Session exceeds the configured lifetime")
+    return payload
 
 
 def hash_token(token: str) -> str:
@@ -35,18 +49,45 @@ def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode(), hashed.encode())
 
 
-def create_access_token(user_id: str, auth_version: int = 0) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    claims = {"sub": user_id, "exp": expire, "type": "access", "ver": auth_version}
+def _session_token(kind: str, user_id: str, version: int, expires_at: int | None) -> str:
+    now = _now()
+    if expires_at is None:
+        expires_at = now + settings.SESSION_TIMEOUT_MINUTES * 60
+    claims = {"sub": user_id, "iat": now, "exp": expires_at, "type": kind, "ver": version}
+    if kind == "refresh":
+        # Session rows are keyed by token hash, even for two sign-ins in the same second.
+        claims["jti"] = uuid.uuid4().hex
     return jwt.encode(claims, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-def create_refresh_token(user_id: str, auth_version: int = 0) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    # jti makes every refresh token unique: sessions are keyed by the token hash, so two tokens issued for the
-    # same user in the same second must not be identical.
-    claims = {"sub": user_id, "exp": expire, "type": "refresh", "jti": uuid.uuid4().hex, "ver": auth_version}
-    return jwt.encode(claims, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+def create_access_token(user_id: str, auth_version: int = 0, *, expires_at: int | None = None) -> str:
+    return _session_token("access", user_id, auth_version, expires_at)
+
+
+def create_refresh_token(user_id: str, auth_version: int = 0, *, expires_at: int | None = None) -> str:
+    return _session_token("refresh", user_id, auth_version, expires_at)
+
+
+async def start_session(user: dict, request: Request, response: Response) -> AuthResponse:
+    """Use one deadline for password sign-in, signup and Google sign-in."""
+    user_id = str(user["_id"])
+    version = user.get("auth_version", 0)
+    lifetime = settings.SESSION_TIMEOUT_MINUTES * 60
+    expires_at = _now() + lifetime
+    access = create_access_token(user_id, version, expires_at=expires_at)
+    refresh = create_refresh_token(user_id, version, expires_at=expires_at)
+    await create_session(
+        user_id=user_id,
+        token_hash=hash_token(refresh),
+        expires_at=datetime.fromtimestamp(expires_at, timezone.utc),
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    set_auth_cookies(response, access, refresh, max_age=lifetime)
+    return AuthResponse(
+        access_token=access, refresh_token=refresh,
+        user=user_to_out(user, session_seconds_remaining=lifetime),
+    )
 
 
 def create_password_reset_token(user_id: str, auth_version: int) -> str:
@@ -76,14 +117,14 @@ def verify_password_reset_token(token: str) -> tuple[str, int]:
     return payload["sub"], payload["ver"]
 
 
-def verify_refresh_token(token: str) -> tuple[str, int]:
-    """Return the account and credential version for a valid refresh token."""
+def verify_refresh_token(token: str) -> tuple[str, int, int]:
+    """Return the account, credential version and original session deadline."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired refresh token",
     )
     try:
-        payload = _decode_token(token)
+        payload = _decode_session_token(token)
         if payload.get("type") != "refresh":
             raise credentials_exception
         user_id: Optional[str] = payload.get("sub")
@@ -91,7 +132,7 @@ def verify_refresh_token(token: str) -> tuple[str, int]:
             raise credentials_exception
     except InvalidTokenError:
         raise credentials_exception from None
-    return user_id, payload.get("ver", 0)
+    return user_id, payload.get("ver", 0), payload["exp"]
 
 
 def token_from_request(request: Request, credentials: Optional[HTTPAuthorizationCredentials]) -> Optional[str]:
@@ -126,8 +167,8 @@ async def get_current_user(
     if not token:
         raise credentials_exception
     try:
-        payload = _decode_token(token)
-        if payload.get("type") not in (None, "access"):
+        payload = _decode_session_token(token)
+        if payload.get("type") != "access":
             raise credentials_exception
         user_id: Optional[str] = payload.get("sub")
         if user_id is None:
@@ -138,6 +179,7 @@ async def get_current_user(
     user = await get_user_by_id(user_id)
     if user is None or payload.get("ver", 0) != user.get("auth_version", 0):
         raise credentials_exception
+    request.state.session_expires_at = payload["exp"]
     from app.services.connections import connection_from_user, current_connection
     from app.services.serper import current_serper_key
     from app.core.security_crypto import decrypt_secret

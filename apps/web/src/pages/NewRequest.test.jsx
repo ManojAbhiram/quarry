@@ -163,6 +163,26 @@ describe('NewRequest step 1', () => {
     }), 'r1')
   })
 
+  it('preserves explicit HTTP and the full page path when scraping a website', async () => {
+    api.analyzeSource.mockResolvedValueOnce({ product_description: 'Dispatch software' })
+    setup()
+    await userEvent.click(screen.getByRole('tab', { name: 'Website' }))
+    fireEvent.change(screen.getByLabelText('Website URL'), { target: { value: ' HTTP://www.example.com/Plans?q=A ' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Scrape' }))
+    expect(api.analyzeSource.mock.calls[0][0].get('urls')).toBe('http://www.example.com/Plans?q=A')
+  })
+
+  it('rejects non-web URLs before scraping or generating', async () => {
+    setup()
+    await userEvent.click(screen.getByRole('tab', { name: 'Website' }))
+    fireEvent.change(screen.getByLabelText('Website URL'), { target: { value: 'ftp://example.com' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Scrape' }))
+    expect(screen.getByLabelText('Website URL')).toHaveAttribute('aria-invalid', 'true')
+    await userEvent.click(generateButton())
+    expect(api.analyzeSource).not.toHaveBeenCalled()
+    expect(api.generateStructuredIcp).not.toHaveBeenCalled()
+  })
+
   it('uses the edited description after the saved draft refreshes', async () => {
     api.analyzeSource.mockResolvedValue({ product_category: 'Field service software' })
     api.generateStructuredIcp.mockResolvedValue(ICP)

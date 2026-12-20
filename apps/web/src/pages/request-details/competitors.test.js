@@ -4,6 +4,7 @@ import { normalizeCompetitor, filterCompetitors, defaultCompetitorFilters } from
 describe('normalizeCompetitor', () => {
   it('derives a name from the website when none is given', () => {
     expect(normalizeCompetitor({ company_website: 'https://www.rivalco.io/pricing' }).name).toBe('Rivalco')
+    expect(normalizeCompetitor({ website: 'www.rivalco.io/pricing' }).name).toBe('Rivalco')
   })
 
   it('assigns a tier from the overlap score when the API gives none', () => {

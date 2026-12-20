@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../api'
 import { useAuth } from './AuthContext'
+import { normalizeWebsite } from '../utils/website'
 
 const LeadContext = createContext(null)
 
@@ -118,30 +119,16 @@ export function LeadProvider({ children }) {
     const rawLeads = leadDoc.leads || []
 
     const cleanUrl = (url) => {
-      if (!url || typeof url !== 'string') return null;
-      let cleaned = url.replace(/^(Linkedin|X|Twitter|Facebook|Crunchbase|Website|Source):\s*/i, '').trim();
-      const lower = cleaned.toLowerCase();
-      if (
-        lower === 'null' || 
-        lower === 'none' || 
-        lower === 'not found' || 
-        lower === 'not available' || 
-        lower === ''
-      ) {
-        return null;
-      }
-      // If it doesn't start with http://, https://, or isn't an absolute path, prepend https://
-      if (!/^https?:\/\//i.test(cleaned)) {
-        cleaned = `https://${cleaned}`;
-      }
-      return cleaned;
-    };
+      if (typeof url !== 'string') return null
+      const cleaned = url.trim().replace(/^(Linkedin|X|Twitter|Facebook|Crunchbase|Website|Source):\s*/i, '')
+      return normalizeWebsite(cleaned) || null
+    }
 
     const leads = rawLeads.map((lead, index) => {
       const cleanedLead = { ...lead };
       
 
-      ['linkedin_url', 'x_url', 'twitter_url', 'facebook_url', 'crunchbase_url', 'source_url', 'url'].forEach(key => {
+      ['linkedin_url', 'x_url', 'twitter_url', 'facebook_url', 'crunchbase_url', 'source_url', 'website', 'url'].forEach(key => {
         if (cleanedLead[key]) cleanedLead[key] = cleanUrl(cleanedLead[key]);
       });
 
@@ -160,7 +147,8 @@ export function LeadProvider({ children }) {
         title: cleanedLead.title || null,
         email: cleanedLead.email || cleanedLead.contact_email || '',
         phone: cleanedLead.phone || cleanedLead.contact_phone || null,
-        source_url: cleanedLead.url || cleanedLead.source_url || null,
+        url: cleanedLead.url || cleanedLead.website || null,
+        source_url: cleanedLead.source_url || cleanedLead.url || cleanedLead.website || null,
         match_score: cleanedLead.match_score == null ? null : Number(cleanedLead.match_score),
       };
     });

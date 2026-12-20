@@ -1,4 +1,5 @@
 // Competitor rows: normalising the API shape and filtering them. Pure, no React.
+import { domainOf } from '../../utils/website'
 
 const present = (v) => v !== undefined && v !== null && v !== ''
 
@@ -11,13 +12,8 @@ export function normalizeCompetitor(result) {
     if (last) name = last
   }
   if (name === '--') {
-    try {
-      const domain = new URL(website).hostname.replace(/^www\./, '')
-      const root = domain.split('.')[0]
-      name = root.charAt(0).toUpperCase() + root.slice(1)
-    } catch {
-      name = '--'
-    }
+    const root = domainOf(website).split('.')[0]
+    if (root) name = root.charAt(0).toUpperCase() + root.slice(1)
   }
   const score = typeof result.overlap_score === 'number' ? result.overlap_score : typeof result.match_score === 'number' ? result.match_score : 0
   const tier = result.tier || (score >= 80 ? 'Direct' : score >= 55 ? 'Adjacent' : 'DIY/Build')

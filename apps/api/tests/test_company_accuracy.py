@@ -125,6 +125,31 @@ def test_discovery_keeps_relevant_paths_within_two_page_limit():
                                          preferred_url="https://unrelated.test/products")
 
 
+@pytest.mark.parametrize("raw,expected", [
+    (" acme.test ", "https://acme.test"),
+    ("//www.acme.test", "https://www.acme.test"),
+    ("HTTP://www.acme.test:8080", "http://www.acme.test:8080"),
+    ("https://acme.test", "https://acme.test"),
+])
+async def test_supplied_websites_respect_the_requested_scheme_and_host(monkeypatch, raw, expected):
+    async def fetch(url, **options):
+        assert url == expected
+        return "", {"evidence_pages": [{"url": url, "structured": {"company_name": "Acme"}}]}
+
+    monkeypatch.setattr(leads, "scrape_url_with_discovery", fetch)
+    result = await leads._resolve_company(raw)
+    assert result["website"] == result["source_url"] == expected
+    assert result["qualification_status"] == "accepted"
+
+
+def test_intake_urls_default_to_https_only_when_missing():
+    from app.core.utils import normalize_urls_list
+
+    assert normalize_urls_list("HTTP://www.acme.test/A?x=1,  https://acme.test\nhttpbin.test\n//acme.test") == [
+        "http://www.acme.test/A?x=1", "https://acme.test", "https://httpbin.test", "https://acme.test",
+    ]
+
+
 async def test_supplied_companies_check_the_site_before_person_search(monkeypatch):
     async def search(query):
         return {"organic": [{"link": "https://directory.test/acme"}, {"link": "https://acme.test"}]}

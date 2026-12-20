@@ -49,6 +49,22 @@ describe('AuthProvider bootstrap', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('user:Asha'))
   })
 
+  it('clears an open page at the server deadline even without another API call', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem('session', '1')
+      api.get.mockResolvedValueOnce({ name: 'Asha', session_seconds_remaining: 60 })
+      await act(async () => { renderAuth() })
+      act(() => { vi.advanceTimersByTime(59_999) })
+      expect(screen.getByTestId('state')).toHaveTextContent('user:Asha')
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getByTestId('state')).toHaveTextContent('anonymous')
+      expect(localStorage.getItem('session')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('signs out when the server rejects the session (401)', async () => {
     localStorage.setItem('session', '1')
     localStorage.setItem('token', 'legacy')

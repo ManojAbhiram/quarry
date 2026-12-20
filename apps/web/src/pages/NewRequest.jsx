@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { ArrowRight, ArrowLeft, CheckCircle2, AlertTriangle, Sparkles, Save } from 'lucide-react'
 import { api } from '../api'
+import { normalizeWebsite, WEBSITE_ERROR } from '../utils/website'
 import { useLeads } from '../context/LeadContext'
 import { UI } from '../config/constants'
 import { Button, Field, PageHeader, useToast } from '../components/kit'
@@ -20,9 +21,6 @@ const LEAD_COUNT_ERROR = `Enter a whole number between 1 and ${MAX_LEADS}.`
 const DIMENSION_KEYS = ['firmographic', 'technographic', 'team_structure', 'buying_signals', 'compliance', 'deployment_pref']
 
 const errorText = (err, fallback) => (err?.isNetworkError ? "Couldn't reach Quarry. Check your connection and try again." : err?.message || fallback)
-const normalizeWebsite = (value) => /^https?:\/\//i.test(value)
-  ? value.replace(/^https?/i, (scheme) => scheme.toLowerCase())
-  : `https://${value}`
 
 function InlineError({ children }) {
   return (
@@ -257,15 +255,15 @@ function RequestEditor({ requestId }) {
 
   const handleScrape = async () => {
     if (scraping || loading) return
-    if (!websiteUrlInput.trim()) {
-      setErrors((e) => ({ ...e, website: 'Enter a URL to scrape.' }))
+    const url = normalizeWebsite(websiteUrlInput)
+    if (!url) {
+      setErrors((e) => ({ ...e, website: WEBSITE_ERROR }))
       return
     }
     setScraping(true)
     setErrors((e) => ({ ...e, website: null }))
     try {
       const fd = new FormData()
-      const url = normalizeWebsite(websiteUrlInput.trim())
       fd.append('urls', url)
       const result = await api.analyzeSource(fd)
       setScrapedUrls((prev) => [...prev, { url, summary: result?.one_liner || result?.primary_value_prop || '' }])
@@ -294,9 +292,12 @@ function RequestEditor({ requestId }) {
   const handleGenerateIcp = async (e) => {
     e?.preventDefault?.()
     if (loading || scraping) return
-    const pendingWebsite = websiteUrlInput.trim()
+    const pendingWebsite = normalizeWebsite(websiteUrlInput)
     const next = {}
-    if (!productName.trim() && !description.trim() && !pendingWebsite && scrapedUrls.length === 0 && uploadedFiles.length === 0) {
+    if (websiteUrlInput.trim() && !pendingWebsite) {
+      setActiveTab('website')
+      next.website = WEBSITE_ERROR
+    } else if (!productName.trim() && !description.trim() && !pendingWebsite && scrapedUrls.length === 0 && uploadedFiles.length === 0) {
       next.product = 'Enter a product name or a description.'
     }
     if (!leadsValid) next.numLeads = LEAD_COUNT_ERROR
@@ -311,7 +312,7 @@ function RequestEditor({ requestId }) {
       if (description.trim() || uploadedFiles.length > 0 || pendingWebsite) {
         const fd = new FormData()
         if (description.trim()) fd.append('description', description.trim())
-        if (pendingWebsite) fd.append('urls', normalizeWebsite(pendingWebsite))
+        if (pendingWebsite) fd.append('urls', pendingWebsite)
         uploadedFiles.forEach((f) => fd.append('files', f))
         source = await api.analyzeSource(fd)
       }

@@ -117,7 +117,7 @@ function Evidence({ provenance }) {
             <dt className="font-semibold capitalize text-ink">{field.replaceAll('_', ' ')}</dt>
             <dd className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
               <span>{({ observed: 'Observed', inferred: 'Inferred', provided: 'Provided by user' })[p.evidence_status] || 'Source reference'}</span>
-              {/^https?:\/\//i.test(p.source_url || '') && <ExtLink className="break-all underline" href={p.source_url}>{domainOf(p.source_url)}</ExtLink>}
+              <ExtLink className="break-all underline" href={p.source_url}>{domainOf(p.source_url)}</ExtLink>
               {formatChecked(p.retrieved_at) && <span>Retrieved {formatChecked(p.retrieved_at)}</span>}
             </dd>
             {p.evidence_text && <dd className="mt-1 break-words text-ink"><blockquote>{p.evidence_text}</blockquote></dd>}

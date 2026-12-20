@@ -6,14 +6,12 @@ GOOGLE_REDIRECT_URI (default http://localhost:8000/api/auth/google/callback).
 import urllib.parse
 
 import httpx
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Request, status
 from fastapi.responses import RedirectResponse
 
 from app.core.config import settings
-from app.core.cookies import set_auth_cookies
 from app.core.logger import logger
-from app.db.user_sessions import create_session
-from app.services.auth import create_access_token, create_refresh_token, hash_token, refresh_token_expiry
+from app.services.auth import start_session
 from app.services.users import find_or_create_google_user
 
 router = APIRouter(prefix="/auth/google", tags=["google-auth"])
@@ -39,7 +37,7 @@ async def google_login():
 
 
 @router.get("/callback")
-async def google_callback(code: str | None = None, error: str | None = None):
+async def google_callback(request: Request, code: str | None = None, error: str | None = None):
     """Handle Google's redirect after the user grants permission."""
     frontend_callback = f"{settings.FRONTEND_URL}/auth/google/callback"
 
@@ -95,19 +93,9 @@ async def google_callback(code: str | None = None, error: str | None = None):
             status_code=status.HTTP_302_FOUND,
         )
 
-    user_id, user = await find_or_create_google_user(google_id, email, name)
-
-    version = user.get("auth_version", 0)
-    our_access_token = create_access_token(user_id, version)
-    our_refresh_token = create_refresh_token(user_id, version)
-
-    await create_session(
-        user_id=user_id,
-        token_hash=hash_token(our_refresh_token),
-        expires_at=refresh_token_expiry(),
-    )
+    _, user = await find_or_create_google_user(google_id, email, name)
 
     # Tokens travel in HttpOnly cookies, never in the URL (URLs end up in history, logs and Referer headers).
     redirect = RedirectResponse(url=f"{frontend_callback}?login=success", status_code=status.HTTP_302_FOUND)
-    set_auth_cookies(redirect, our_access_token, our_refresh_token)
+    await start_session(user, request, redirect)
     return redirect

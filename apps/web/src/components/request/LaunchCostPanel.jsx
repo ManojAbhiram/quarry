@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Beaker, Coins, Loader2 } from 'lucide-react'
 import { api } from '../../api'
 import { Button } from '../kit'
+import WebsiteLink from '../WebsiteLink'
 
 const usd = (n) => `$${Number(n || 0).toFixed(2)}`
 
@@ -105,7 +106,7 @@ export default function LaunchCostPanel({ numLeads, icpDimensions, buildPayload,
               <ul className="mt-2 divide-y divide-line rounded-lg border border-line">
                 {sample.samples.map((s) => (
                   <li key={s.url} className="px-3 py-2">
-                    <a href={s.url} target="_blank" rel="noopener noreferrer" className="break-words text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300">{s.title || s.url}</a>
+                    <WebsiteLink href={s.url} className="break-words text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300">{s.title || s.url}</WebsiteLink>
                     {s.snippet && <p className="line-clamp-2 text-xs text-muted">{s.snippet}</p>}
                   </li>
                 ))}

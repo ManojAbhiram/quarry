@@ -865,7 +865,7 @@ async def _resolve_company(raw_company: str) -> dict | None:
 
     async with _RESOLVE_SEM:
         try:
-            looks_like_domain = bool(re.fullmatch(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?:[/?#]\S*)?", raw, re.I))
+            looks_like_domain = bool(re.fullmatch(r"(?:(?:https?:)?//)?[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]\S*)?", raw, re.I))
 
             website: str | None = None
             company_name = raw
@@ -875,6 +875,8 @@ async def _resolve_company(raw_company: str) -> dict | None:
 
             if looks_like_domain:
                 website = canonical_website(raw)
+                if not website:
+                    return None
                 company_name = canonical_host(website)
                 provenance = {"website": provided, "company_name": {"evidence_status": "unconfirmed"}}
                 async with asyncio.timeout(usage.remaining_seconds()):
@@ -903,8 +905,8 @@ async def _resolve_company(raw_company: str) -> dict | None:
             return {
                 "company_name": company_name,
                 "title": company_name,
-                "website": canonical_website(website),
-                "source_url": canonical_website(website),
+                "website": website,
+                "source_url": website,
                 "match_score": None,
                 "company_origin": "provided",
                 "qualification_status": "accepted" if confirmed else "needs_review",

@@ -16,7 +16,6 @@ from app.db.users import (
 )
 from app.db.organizations import create_organization
 from app.db.user_sessions import (
-    create_session,
     delete_session_by_token_hash,
     purge_expired_sessions,
     rotate_session,
@@ -25,14 +24,13 @@ from app.services.auth import (
     hash_password, verify_password, hash_token,
     create_access_token, create_refresh_token, verify_refresh_token,
     create_password_reset_token, verify_password_reset_token,
-    refresh_token_expiry, invalid_password_reset,
+    start_session, session_seconds_remaining, invalid_password_reset,
 )
 from app.services.email import send_password_reset_email
 from app.schemas import (
     RegisterRequest, LoginRequest, AuthResponse,
     RefreshRequest, RefreshResponse,
     ForgotPasswordRequest, ResetPasswordRequest,
-    user_to_out,
 )
 from app.schemas.auth import LogoutRequest
 
@@ -64,21 +62,10 @@ async def register(body: RegisterRequest, request: Request, response: Response):
         "phone": None,
     }
     try:
-        user_id, doc = await insert_user(doc)
+        _, doc = await insert_user(doc)
     except IntegrityError:  # lost a race against a concurrent signup with the same email
         raise HTTPException(status_code=400, detail="Email already registered") from None
-    access_token = create_access_token(user_id)
-    refresh_token = create_refresh_token(user_id)
-
-    await create_session(
-        user_id=user_id,
-        token_hash=hash_token(refresh_token),
-        expires_at=refresh_token_expiry(),
-        ip_address=request.client.host if request.client else None,
-        user_agent=request.headers.get("user-agent"),
-    )
-    set_auth_cookies(response, access_token, refresh_token)
-    return AuthResponse(access_token=access_token, refresh_token=refresh_token, user=user_to_out(doc))
+    return await start_session(doc, request, response)
 
 
 @router.post("/login", response_model=AuthResponse, dependencies=[Depends(auth_rate_limit)])
@@ -96,20 +83,7 @@ async def login(body: LoginRequest, request: Request, response: Response):
         raise HTTPException(status_code=401, detail=INVALID_LOGIN)
 
     logger.info("User logged in: %s", body.email)
-    user_id = str(user["_id"])
-    version = user.get("auth_version", 0)
-    access_token = create_access_token(user_id, version)
-    refresh_token = create_refresh_token(user_id, version)
-
-    await create_session(
-        user_id=user_id,
-        token_hash=hash_token(refresh_token),
-        expires_at=refresh_token_expiry(),
-        ip_address=request.client.host if request.client else None,
-        user_agent=request.headers.get("user-agent"),
-    )
-    set_auth_cookies(response, access_token, refresh_token)
-    return AuthResponse(access_token=access_token, refresh_token=refresh_token, user=user_to_out(user))
+    return await start_session(user, request, response)
 
 
 @router.post("/refresh", response_model=RefreshResponse)
@@ -121,17 +95,17 @@ async def refresh(request: Request, response: Response, body: RefreshRequest | N
             check_csrf(request)  # cookie-borne credential: require the CSRF header
     if not old_token:
         raise HTTPException(status_code=401, detail="Missing refresh token")
-    user_id, version = verify_refresh_token(old_token)
+    user_id, version, expires_at = verify_refresh_token(old_token)
     user = await get_user_by_id(user_id)
     if user is None or user.get("auth_version", 0) != version:
         raise HTTPException(status_code=401, detail="Session expired or already refreshed")
 
-    new_access_token = create_access_token(user_id, version)
-    new_refresh_token = create_refresh_token(user_id, version)
-    if not await rotate_session(user_id, hash_token(old_token), hash_token(new_refresh_token), refresh_token_expiry()):
+    new_access_token = create_access_token(user_id, version, expires_at=expires_at)
+    new_refresh_token = create_refresh_token(user_id, version, expires_at=expires_at)
+    if not await rotate_session(user_id, hash_token(old_token), hash_token(new_refresh_token)):
         raise HTTPException(status_code=401, detail="Session expired or already refreshed")
     logger.info("Token refreshed for user_id: %s", user_id)
-    set_auth_cookies(response, new_access_token, new_refresh_token)
+    set_auth_cookies(response, new_access_token, new_refresh_token, max_age=session_seconds_remaining(expires_at))
     return RefreshResponse(access_token=new_access_token, refresh_token=new_refresh_token)
 
 
@@ -152,7 +126,7 @@ async def csrf_token(request: Request, response: Response):
     if not token:
         token = new_csrf_token()
         response.set_cookie(
-            CSRF_COOKIE, token, max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, httponly=False, path="/",
+            CSRF_COOKIE, token, max_age=settings.SESSION_TIMEOUT_MINUTES * 60, httponly=False, path="/",
             secure=settings.COOKIE_SECURE or settings.COOKIE_SAMESITE == "none", samesite=settings.COOKIE_SAMESITE,
             domain=settings.COOKIE_DOMAIN or None,
         )
