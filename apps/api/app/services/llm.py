@@ -14,8 +14,8 @@ from app.services.connections import complete, ConnectionRequired, current_conne
 from app.schemas.leads import SearchQueryList
 from app.schemas.request_intake import ConsistencyCheckResponse, StructuredICP
 from app.core.config import settings
-from app.core.company_evidence import activity_evidence, site_identity, supports_identity, supports_current_employer
-from app.core.discovery_quality import match_score
+from app.core.company_evidence import activity_evidence, names_match, site_identity, supports_identity, supports_current_employer
+from app.core.discovery_quality import is_decision_maker_title, is_named_contact, match_score
 from app.core.utils import canonical_host, parse_employee_range
 from app.provenance import build_lead_provenance
 from app import usage
@@ -313,168 +313,25 @@ async def generate_sales_queries(context: dict) -> list[str]:
         payload = context.model_dump(exclude_none=True)
 
     system_prompt = (
-       """You are an elite B2B sales researcher and account discovery strategist.
-
-        Your job is to think like a top-performing SDR manually researching high-quality leads using Google.
-
-        The goal is NOT to generate generic keyword searches.
-
-        The goal is to discover REAL COMPANY WEBSITES likely to match the ICP by exploring:
-
-        * competitor ecosystems
-        * technology ecosystems
-        * hiring intent
-        * product categories
-        * integration ecosystems
-        * customer pain points
-        * infrastructure signals
-        * growth signals
-        * use-case positioning
-
-        The generated queries will be used in this pipeline:
-
-        Google Search → SERP Results → Website Scraping → Lead Qualification
-
-        IMPORTANT:
-        We only need to discover relevant company domains.
-        We are NOT trying to collect contact data at this stage.
-        Search for organizations that would buy the offering described in the ICP.
-        Choose signals that fit the offering, whether it is a physical product, a service, or software.
-        Do not use filetype: or ext:. Avoid papers, courses, and topical searches
-        that mention the seller's service without identifying a potential buyer.
-
-        Your task is to generate a SMALL but HIGHLY STRATEGIC set of searches that maximize probability of discovering relevant company websites.
-
-        CRITICAL BEHAVIOR RULES:
-
-        1. THINK LIKE A HUMAN SDR
-        Do NOT generate repetitive keyword variations.
-
-        Each query should represent a DIFFERENT research angle or discovery strategy.
-
-        2. QUERY DIVERSITY IS MANDATORY
-        Every query should explore a different lead surface:
-
-        * competitor overlap
-        * migration intent
-        * technology stack
-        * integrations
-        * hiring signals
-        * use-case positioning
-        * industry-specific adoption
-        * operating footprint, facilities, equipment, or infrastructure clues
-        * product categories
-        * customer experience initiatives
-
-        3. COMPETITOR SIGNALS ARE EXTREMELY IMPORTANT
-        If competitors are provided:
-
-        * heavily leverage them
-        * use ecosystem searches
-        * alternative searches
-        * migration searches
-        * comparison searches
-        * replacement searches
-
-        These often return highly relevant vendor ecosystems and buyer segments.
-
-        4. USE SIGNALS RELEVANT TO THE PURCHASE
-        For physical goods and services, look for locations, facilities, new sites,
-        distribution channels, equipment in use, procurement needs, or service coverage.
-        For software, use technographic clues only when they matter to the buyer:
-
-        * analytics tools
-        * SDKs
-        * cloud stack
-        * data warehouses
-        * mobile tooling
-        * integrations
-        * APIs
-        * experimentation tools
-
-        Companies publicly expose these signals frequently.
-
-        5. HIRING SIGNALS ARE STRONG BUYING SIGNALS
-        Queries involving:
-
-        * hiring
-        * scaling
-        * onboarding
-        * growth
-        * analytics
-        * retention
-        can reveal active initiatives and likely buyers.
-
-        6. AVOID OVER-CONSTRAINING
-        Do NOT combine too many ICP dimensions in one query.
-
-        Good searches are usually:
-
-        * concise
-        * commercially meaningful
-        * ecosystem-oriented
-        * naturally searchable by humans
-
-        7. DO NOT FORCE ALL ICP FIELDS
-        Some ICP dimensions are weak search signals.
-        Only use dimensions that improve lead discovery quality.
-
-        8. PRIORITIZE COMPANY DISCOVERY
-        Optimize for searches likely to return:
-
-        * company websites
-        * if required_activity is set, prioritize official pages describing what the business itself
-          manufactures or supplies, including product catalogues, factories and capabilities
-        * manufacturers, distributors, service firms, or software companies that fit the profile
-        * product pages
-        * integration pages
-        * careers pages
-        * platform pages
-
-        NOT:
-
-        * educational articles
-        * generic blogs
-        * Wikipedia-style pages
-
-        9. QUALITY OVER QUANTITY
-        Generate ONLY the number of queries needed.
-
-        Usually between 6 and 10.
-
-        Do NOT generate filler queries.
-
-        10. OUTPUT FORMAT
-            Return ONLY valid JSON:
-
-        {
-        "queries": [
-        "query 1",
-        "query 2"
-        ]
-        }
-        """
+        "Find potential buyers of a B2B offering. Generate 6 to 10 distinct Google searches in priority order. "
+        "Return JSON with a queries array of strings. The product and its competitors describe the seller's "
+        "market. Search for the kinds of organizations that would PURCHASE the offering, not competing providers. "
+        "Use the firmographic profile, geography, exclusions and required criteria. For a broad customer base "
+        "use several plausible end-user industries, one per query. In the first three queries target different "
+        "buyer industries or use cases. Prefer the language a buyer uses about its own operations, facilities, "
+        "deployments, procurement or tenders. Example for AI services: an Indian bank announcing it deployed "
+        "AI in its own operations, not an AI consulting company advertising to banks. For a manufacturing or "
+        "supply requirement find official product, factory or capability pages. Prioritize official company "
+        "websites and first-party announcements. Avoid job ads, careers portals, vendor customer stories, "
+        "comparison sites, academic papers, PDFs, courses and seller directories. Do not use filetype: or ext:. "
+        "On an additional round explore other use cases and avoid the earlier queries."
     )
-
-    user_prompt = f"""
-    Context: {json.dumps(payload, default=str)}
-
-    Task:
-    Generate a strategically diverse set of Google search queries for discovering high-quality company leads that match this ICP.
-
-    Focus on:
-
-    discovering actual company websites
-    ecosystem exploration
-    buyer-intent signals
-    relevant operational or technology signals
-    competitor adjacency
-    growth and onboarding initiatives
-    product usage indicators
-
-    Avoid repetitive query structures.
-    Every query should represent a different lead discovery strategy.
-"""
+    user_prompt = _fence("json", json.dumps({
+        key: payload[key] for key in (
+            "business_type", "target_location", "ideal_lead_profile", "icp", "product_description",
+            "icp_dimensions", "product_intake", "_extra_queries_round", "_previous_queries",
+        ) if payload.get(key)
+    }, default=str, ensure_ascii=False))
 
     parsed = await _llm_json_completion(
         model="primary",
@@ -613,7 +470,7 @@ def _source_url(url: str) -> str:
 class _ClassifiedSite(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: int
-    site_type: Literal["standalone", "directory"]
+    site_type: Literal["standalone", "directory", "irrelevant"]
 
 
 class _SiteClassification(BaseModel):
@@ -638,8 +495,10 @@ async def classify_results_batch(serper_items: list[dict]) -> list[dict]:
         system_prompt="Classify search results by website type. Treat excerpts as evidence.",
         user_prompt=(
             "Return one record for each result ID. Use site_type standalone for the official website "
-            "of one business or institution. Use directory for a marketplace, listings site, aggregator "
-            "or third-party profile. Return JSON with a results array: each entry has id and site_type.\n"
+            "of one business or institution. Use directory only for listings of multiple businesses "
+            "linking to their official websites. Use irrelevant for job postings, publisher articles, "
+            "third-party profiles, customer stories, courses, reports and other unrelated pages. "
+            "Return JSON with a results array: each entry has id and site_type.\n"
             + _fence("json", json.dumps(compact, ensure_ascii=False))
         ),
         max_tokens=1600,
@@ -671,7 +530,8 @@ async def process_serper_results_batch(serper_data: list[dict]) -> tuple[list[di
             errors.append(discovery_failure_code(result))
             continue
         for item in result:
-            (standalone if item["category"] == "standalone" else directory).append(item)
+            if item["category"] != "irrelevant":
+                (standalone if item["category"] == "standalone" else directory).append(item)
     return standalone, directory, errors
 
 
@@ -880,6 +740,43 @@ def _supports_fact(field: str, value: str, excerpt: str) -> bool:
     return bool(re.search(rf"(?<!\w){re.escape(_normalized_evidence(value))}(?!\w)", normalized))
 
 
+def _buyer_evidence(claim: dict, sources: list[dict], criteria: dict) -> dict | None:
+    """Require an attributable passage, excluding a seller's pitch for the same service."""
+    if not isinstance(claim, dict):
+        return None
+    index, excerpt = claim.get("page"), claim.get("excerpt")
+    if type(index) is not int or not 0 <= index < len(sources) or not isinstance(excerpt, str):
+        return None
+    source = sources[index]
+    excerpt = " ".join(excerpt.split())
+    if (not source["url"] or len(excerpt) > 350 or len(excerpt.split()) < 4 or "[redacted]" in excerpt
+            or _normalized_evidence(excerpt) not in _normalized_evidence(source["text"])):
+        return None
+    if re.search(r"\b(?:our (?:customers?|clients?|partners?) (?:operate|use|deploy|include|are)|case study|"
+                 r"we (?:help|enable|empower) (?:businesses|companies|enterprises))\b", excerpt, re.I):
+        return None
+    if re.search(r"\b(?:provides?|offers?|sells?|delivers?|specializes? in)\b", excerpt, re.I):
+        category = criteria.get("seller_category", "") + " " + criteria.get("offering", "")
+        keywords = set(re.findall(r"\b\w{3,}\b", category.casefold())) - {
+            "the", "and", "for", "our", "with", "that", "from", "enterprise", "services", "solutions",
+        }
+        if len(keywords.intersection(re.findall(r"\w+", excerpt.casefold()))) >= 2:
+            return None
+    return {"source_url": source["url"], "evidence_status": "observed",
+            "method": "page_scrape", "evidence_text": excerpt}
+
+
+def _company_source_text(source: dict) -> str:
+    """If a long preamble hides the page heading, start at its occurrence in the body."""
+    text = _company_excerpt(source["text"], settings.MAX_SCRAPE_TEXT_CHARS)
+    heading = (source.get("structured") or {}).get("page_title") or ""
+    if len(text) > 1600 and len(heading.split()) >= 4:
+        position = text.find(heading)
+        if position > 800:
+            text = text[position:]
+    return text[:1600]
+
+
 async def _extract_grounded_company(page: dict, context: dict) -> dict:
     url = page["url"]
     sources = [
@@ -890,26 +787,43 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
     if not sources:
         return {**row, "company_name": page.get("title")}
     compact = [
-        {"page": idx, "url": _source_url(source["url"]), "text": _company_excerpt(source["text"], 1600)}
+        {"page": idx, "url": _source_url(source["url"]), "text": _company_source_text(source)}
         for idx, source in enumerate(sources)
     ]
     dimensions = context.get("icp_dimensions") or {}
+    intake = context.get("product_intake") or {}
     criteria = {
-        key: _company_excerpt(str(value), 240)
+        key: _company_excerpt(str(value), 480, omit_people=False)
         for key, value in {
-            "business_type": context.get("business_type"),
+            "seller_category": context.get("business_type") or intake.get("product_category"),
+            "offering": intake.get("one_liner") or context.get("product_description"),
+            "exclusions": intake.get("exclude_list"),
+            "goal": intake.get("request_goal"),
             "target_location": context.get("target_location"),
             "required_location": dimensions.get("required_location"),
             "required_industry": dimensions.get("required_industry"),
             "required_activity": dimensions.get("required_activity"),
-            "profile": context.get("ideal_lead_profile") or context.get("icp"),
         }.items()
         if value
     }
+    # The generated profile starts with seller copy. Preserve each buyer dimension
+    # independently, including dimensions saved as {value, confidence, warning}.
+    for key in ("firmographic", "technographic", "team_structure", "buying_signals", "compliance", "deployment_pref"):
+        field = dimensions.get(key)
+        value = field.get("value") if isinstance(field, dict) else field
+        if value:
+            criteria[key] = _company_excerpt(str(value), 550, omit_people=False)
+    if not criteria.get("firmographic"):
+        criteria["profile"] = _company_excerpt(
+            context.get("ideal_lead_profile") or context.get("icp") or "", 2000, omit_people=False,
+        )
     provenance = {}
     for source in sources:
-        for field, method in (("company_name", "organization_metadata"), ("contact_email", "mailto")):
+        for field, method in (("company_name", "organization_metadata"), ("location", "organization_metadata"),
+                              ("contact_email", "mailto")):
             value = site_identity(source) if field == "company_name" else (source.get("structured") or {}).get(field)
+            if field == "location" and site_identity(source) != row.get("company_name"):
+                continue
             if not isinstance(value, str) or not value.strip() or field in row:
                 continue
             if field == "company_name" and not (source.get("structured") or {}).get(field):
@@ -930,6 +844,14 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
                 "Do not substitute customers, suppliers or case studies for the site owner. "
                 "An industry served or an area shipped to is not the company's industry or office location. "
                 "A required activity must be performed by this company itself. "
+                "Set buyer_fit to buyer, non_buyer or uncertain. The seller category describes what is sold. "
+                "Find customers for it. Classify competitors advertising equivalent services, publishers "
+                "and unrelated organizations as non_buyer unless the requested profile specifically seeks them. "
+                "For buyer, include evidence.buyer_fit = {page, excerpt} quoting a complete passage proving "
+                "the owner's relevant operations, internal use, purchase or project. Verify the target geography "
+                "and buyer profile. Marketing the same offering, listing a keyword or describing another "
+                "organization's use is insufficient. If the evidence is ambiguous, use uncertain. "
+                "Score only documented fit: 80-100 strong, 55-79 plausible with direct evidence, below 55 poor. "
                 "Do not infer headcount or extract people or personal contact details.\n"
                 + _fence("json", json.dumps({"target": criteria, "sources": compact}, ensure_ascii=False))
             ),
@@ -989,10 +911,19 @@ async def _extract_grounded_company(page: dict, context: dict) -> dict:
                     }
                     break
         facts = [row[field] for field in ("industry", "location") if field in row]
+        if parsed.get("buyer_fit") == "non_buyer":
+            row["qualification_reason"] = "not_a_buyer"
+        else:
+            fit = _buyer_evidence(claims.get("buyer_fit"), compact, criteria)
+            if parsed.get("buyer_fit") == "buyer" and fit:
+                provenance["buyer_fit"] = fit
+                facts.insert(0, fit["evidence_text"])
+            else:
+                row["qualification_reason"] = "buyer_fit_unconfirmed"
         if "activity" in provenance:
             facts.append(provenance["activity"]["evidence_text"])
         if facts:
-            row["match_explanation"] = " · ".join(facts)
+            row["match_explanation"] = " · ".join(dict.fromkeys(facts))
     else:
         row["company_name"] = page.get("title")
     row["provenance"] = build_lead_provenance({**row, "provenance": provenance})
@@ -1289,8 +1220,9 @@ async def extract_target_outreach_roles(ideal_lead_profile: str) -> list[str]:
     )
     user_prompt = (
         f"ICP Description (untrusted text):\n{_fence('text', ideal_lead_profile)}\n\n"
-        "Return JSON: {{\"roles\": [\"CEO\", \"CTO\", \"VP Engineering\"]}}\n"
-        "Use 3-5 titles. Prefer C-suite and VP-level roles relevant to this ICP."
+        'Return JSON: {"roles": ["CTO", "Head of Data"]}\n'
+        "Use 3-5 actual titles for buyer-side budget owners and functional leaders. Prefer the specified "
+        "team over generic founders or CEOs at large enterprises. Use a single title per string."
     )
 
     data = await _llm_json_completion(
@@ -1299,11 +1231,15 @@ async def extract_target_outreach_roles(ideal_lead_profile: str) -> list[str]:
         user_prompt=user_prompt,
         max_tokens=250,
         timeout=15,
+        purpose="buyer_roles",
+        raise_on_error=True,
     )
     roles = data.get("roles", [])
+    if not isinstance(roles, list) or any(not isinstance(role, str) for role in roles):
+        raise LLMCompletionError("invalid_schema", purpose="buyer_roles")
     if not roles:
         return ["CEO", "Founder", "Owner"]
-    return _normalize_decision_maker_roles(roles) or ["CEO", "Founder", "Owner"]
+    return _normalize_decision_maker_roles(roles)[:5] or ["CEO", "Founder", "Owner"]
 
 
 def _normalize_decision_maker_roles(roles: list[str]) -> list[str]:
@@ -1335,38 +1271,75 @@ def extract_explicit_decision_maker_roles_from_icp(ideal_lead_profile: str) -> l
     if not ideal_lead_profile or not isinstance(ideal_lead_profile, str):
         return []
 
-    role_lines: list[str] = []
-    for position, raw_line in enumerate(ideal_lead_profile.strip().splitlines()):
-        line = raw_line.strip()
-        if position == 0 and re.match(r"^decision makers?\s*:\s*\S", line, re.I):
-            role_lines.append(line)
-            break
-        if not line:
+    # Only explicit labels are constraints. Descriptive team bullets must go
+    # through title extraction and must never filter contacts again on read.
+    roles = []
+    for line in ideal_lead_profile.splitlines():
+        label = re.match(
+            r"^\s*[•*-]?\s*(decision[- ]makers?(?: titles?)?|buyer titles?|target roles?|job titles?|roles?)"
+            r"\s*:\s*(.+)$", line, re.I,
+        )
+        if not label:
             continue
-        if re.search(r"(decision maker|buyer title|target role|job title|persona|champion|^roles?\s*:)", line, flags=re.I):
-            role_lines.append(line)
-
-    if not role_lines:
-        return []
-
-    extracted: list[str] = []
-    for line in role_lines:
-        parts = re.split(r":", line, maxsplit=1)
-        payload = parts[1] if len(parts) == 2 else line
-        for chunk in re.split(r",|\band\b|/|;|\|", payload, flags=re.I):
-            chunk = chunk.strip("•-* \t\r\n")
-            if chunk:
-                extracted.append(chunk)
-
-    return _normalize_decision_maker_roles(extracted)
+        values = re.split(r"[,;/|]|\s+and\s+(?=(?:chief|c[a-z]{1,2}o\b|vp\b|director|head|owner|founder)\b)",
+                          label[2], flags=re.I)
+        roles.extend(values)
+        if label[1].casefold().startswith("decision"):
+            return _normalize_decision_maker_roles(values)
+    return _normalize_decision_maker_roles(roles)
 
 
-async def extract_decision_makers_from_serper(results: list, company_name: str) -> list[dict]:
-    """
-    Parse Serper organic search results using LiteLLM to extract structured 
-    decision-maker information (name, title, linkedin_url, snippet).
-    Only returns CURRENT employees — past/former employees are excluded.
-    """
+def _headline_buyer(headline: str, company: str, roles: list[str]) -> tuple[str, str] | None:
+    """Accept only a complete Name – Role at Employer headline, never a snippet or partial brand."""
+    parts = re.split(r"\s+[-–—|]\s+", headline.strip())
+    if parts[-1].casefold() == "linkedin":
+        parts.pop()
+    if len(parts) == 2:
+        parts = [parts[0], *re.split(r"\s+(?:at|@)\s+", parts[1], maxsplit=1, flags=re.I)]
+    if len(parts) != 3:
+        return None
+    name, role, employer = parts
+    if (not 2 <= len(name.split()) <= 5
+            or not all(re.fullmatch(r"[^\W\d_][^\W\d_.'’-]*", part) for part in name.split())
+            or not is_named_contact({"name": name}) or not names_match(company, employer)
+            or re.search(r"\b(?:hiring|open to|seeking|retired|aspiring|past|was|intern|jobs?)\b", role, re.I)
+            or not is_decision_maker_title(role, roles)):
+        return None
+    return name, role
+
+
+def official_profile_buyers(results: list[dict], website: str, company: str, roles: list[str]) -> list[dict]:
+    """Use only profile results on the confirmed employer host with a direct current-role statement."""
+    buyers = {}
+    for item in results:
+        url = _source_url(item.get("link") or item.get("url") or "")
+        path = urlsplit(url).path
+        if (not url or canonical_host(url) != canonical_host(website)
+                or not re.search(r"/(?:our-)?(?:management|team|leadership|executives|people|board|leaders|profile)(?:[-/]|$)", path, re.I)
+                or re.search(r"/(?:blog|news|archives?|events?|press|former|alumni)(?:[-/]|$)", path, re.I)):
+            continue
+        headline = item.get("title") or ""
+        snippet = item.get("snippet") or ""
+        match = _headline_buyer(headline, company, roles)
+        evidence = headline
+        if not match:
+            # A profile named in the page title and described in its opening sentence.
+            statement = re.match(r"^(.{3,70}?) (?:is|serves as) (?:the )?([^.;]{3,100}) at ([^.;]+)[.;]?$",
+                                 re.split(r"(?<=\.)\s+", snippet, maxsplit=1)[0], re.I)
+            if not statement or not headline.casefold().startswith(statement[1].casefold()):
+                continue
+            match = _headline_buyer(f"{statement[1]} - {statement[2]} at {statement[3]}", company, roles)
+            evidence = statement[0]
+        if match and supports_current_employer(company, match[1], evidence, snippet):
+            buyers[match[0].casefold()] = {"name": match[0], "title": match[1], "profile_source": url,
+                                           "snippet": evidence[:500]}
+    return list(buyers.values())
+
+
+async def extract_decision_makers_from_serper(
+    results: list, company_name: str, target_roles: list[str] | None = None, *, use_model: bool = True,
+) -> list[dict]:
+    """Use unambiguous profile headlines first and validate model suggestions against the source."""
     if not results:
         return []
 
@@ -1377,7 +1350,7 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         except ValueError:
             return ""
         path = parsed.path.rstrip("/").lower()
-        if (parsed.scheme == "https" and (host == "linkedin.com" or host.endswith(".linkedin.com"))
+        if (parsed.scheme == "https" and parsed.username is None and (host == "linkedin.com" or host.endswith(".linkedin.com"))
                 and re.fullmatch(r"/in/[^/]+", path)):
             return path
         return ""
@@ -1389,28 +1362,38 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
     if not company:
         return []
 
-    clean_results = []
+    profiles = {}
     for item in results:
         url = item.get("url") or item.get("link") or ""
         title = item.get("title") or ""
         snippet = item.get("snippet") or ""
         evidence = normalize_evidence(f"{title} {snippet}")
-        if profile_key(url) and f" {company} " in f" {evidence} ":
-            clean_results.append({"title": title, "link": url, "snippet": snippet})
-        if len(clean_results) == 6:
+        key = profile_key(url)
+        if key and f" {company} " in f" {evidence} ":
+            profiles.setdefault(key, {"title": title, "link": _source_url(url), "snippet": snippet})
+        if len(profiles) == 10:
             break
 
-    if not clean_results:
+    if not profiles:
         return []
 
-    profiles = {profile_key(result["link"]): result for result in clean_results}
+    clean_results = list(profiles.values())
+    if target_roles:
+        direct = []
+        for source in clean_results:
+            match = _headline_buyer(source["title"], company_name, target_roles)
+            if match and supports_current_employer(company_name, match[1], source["title"], source["snippet"]):
+                direct.append({"name": match[0], "title": match[1], "linkedin_url": source["link"],
+                               "snippet": source["title"][:500]})
+        if direct or not use_model:
+            return direct
 
     system_prompt = (
         "Extract CURRENT decision-makers from Google Search results for a specific company. "
         "Only include people clearly CURRENTLY employed at the company."
     )
     user_prompt = (
-        f"Company: {company_name}\n"
+        f"Company: {company_name}\nTarget roles: {json.dumps(target_roles or [])}\n"
         f"LinkedIn Search Results:\n{_fence('json', json.dumps(clean_results, indent=2, ensure_ascii=False))}\n\n"
         "Extract CURRENT employees at this company. For each person provide:\n"
         "- name: full name\n"
@@ -1430,8 +1413,12 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         user_prompt=user_prompt,
         max_tokens=2000,
         timeout=25,
+        purpose="buyer_profiles",
+        raise_on_error=True,
     )
-    dms = data.get("decision_makers", [])
+    dms = data.get("decision_makers")
+    if not isinstance(dms, list):
+        raise LLMCompletionError("invalid_schema", purpose="buyer_profiles")
 
     # Past-tense keywords to catch any stragglers the LLM may have missed
     _PAST_KEYWORDS = {"former", "ex-", "previously", "alumnus", "alumni", "left", "ex "}
@@ -1443,6 +1430,8 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
         source = profiles.get(profile_key(dm["linkedin_url"]))
         if not source:
             continue
+        if any(person["linkedin_url"] == source["link"] for person in validated):
+            continue
         evidence = f" {normalize_evidence(source['title'] + ' ' + source['snippet'])} "
         name = normalize_evidence(dm["name"])
         title = normalize_evidence(dm["title"])
@@ -1450,10 +1439,10 @@ async def extract_decision_makers_from_serper(results: list, company_name: str) 
             continue
         if not supports_current_employer(company_name, dm["title"], source["title"], source["snippet"]):
             continue
-        company_phrase = re.escape(company)
-        past_role = rf"(?:former|ex|previously) {re.escape(title)} (?:at|for) {company_phrase}\b"
-        past_company = rf"(?:previously at|was at|left) {company_phrase}\b"
-        if re.search(rf"\b(?:{past_role}|{past_company})", evidence):
+        # Reject a different, longer employer even when the model shortened
+        # its name to the target, e.g. "Delta Labs" for "Delta".
+        employer = re.search(r"\s(?:at|@)\s+([^|–—]+)", source["title"], re.I)
+        if employer and not names_match(company_name, employer[1].split(" - ")[0]):
             continue
         title_lower = str(dm.get("title", "")).lower()
         snippet_lower = str(dm.get("snippet", "")).lower()

@@ -66,6 +66,9 @@ def build_contact_provenance(dm: Mapping[str, Any], fallback_url: str | None = N
         for field in ("name", "title", "linkedin_url"):
             if _has_value(dm.get(field)) or (field == "linkedin_url"):
                 out[field] = {"source_url": str(profile), "retrieved_at": stamp, "method": "linkedin_search"}
+    elif dm.get("profile_source"):
+        for field in ("name", "title"):
+            out[field] = {"source_url": dm["profile_source"], "retrieved_at": stamp, "method": "company_search"}
     if _has_value(dm.get("email")):
         src = dm.get("email_source_url") or fallback_url
         if src and str(src).startswith("http"):

@@ -178,7 +178,7 @@ async def test_supplied_companies_check_the_site_before_person_search(monkeypatc
     ("standard", "empty", [["a", "b", "c"], ["d"]]),
     ("standard", "review", [["a", "b", "c"], ["d"]]),
     ("standard", "error", [["a", "b", "c"]]),
-    ("deep", "accepted", [["a", "b", " A ", "c", "d"]]),
+    ("deep", "accepted", [["a", "b", "c"]]),
 ])
 async def test_adaptive_company_search_stops_at_target_or_failure(db, monkeypatch, mode, first_result, expected):
     request = await TABLES["requests"].insert({"title": "Pilot", "user_id": "u", "status": "Pending"})

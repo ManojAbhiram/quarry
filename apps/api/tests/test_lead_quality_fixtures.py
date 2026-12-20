@@ -76,10 +76,11 @@ async def test_labelled_first_party_and_current_role_baseline(db, monkeypatch):
         model_calls += 1
         if kwargs.get("purpose") == "company_qualification":
             return {
-                "company_name": "Pumpworks", "match_score": 85, "location": "India",
+                "company_name": "Pumpworks", "match_score": 85, "location": "India", "buyer_fit": "buyer",
                 "employee_size_estimate": "150",
                 "evidence": {
                     "company_name": {"page": 0, "excerpt": text},
+                    "buyer_fit": {"page": 0, "excerpt": "Pumpworks builds industrial pumps."},
                     "location": {"page": 0, "excerpt": text},
                     "employee_size_estimate": {"page": 0, "excerpt": text},
                 },

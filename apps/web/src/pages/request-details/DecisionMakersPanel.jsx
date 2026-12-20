@@ -74,7 +74,11 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
   }, [enrollOpen])
 
   const hasServerData = Object.keys(dmDataMap).length > 0
-  const lead = leads.find((l) => leadKey(l) === selectedCompany) || leads[0]
+  const countFor = (l) => dmDataMap[leadKey(l)]?.length ?? l.decision_makers?.length ?? 0
+  const lead = leads.find((l) => leadKey(l) === selectedCompany)
+    || leads.find((l) => countFor(l) > 0)
+    || leads.find((l) => l.qualification_status === 'accepted')
+    || leads[0]
   const leadId = lead?.id || lead?._id
   const company = leadName(lead)
   const key = leadKey(lead)
@@ -84,8 +88,8 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
     [hasServerData, dmDataMap, key, lead, personaOptions],
   )
 
-  const countFor = (l) => (hasServerData ? dmDataMap[leadKey(l)]?.length : null) ?? l.decision_makers?.length ?? 0
-  const total = hasServerData ? Object.values(dmDataMap).reduce((n, dms) => n + dms.length, 0) : leads.reduce((n, l) => n + (l.decision_makers?.length || 0), 0)
+  const total = leads.reduce((n, l) => n + countFor(l), 0)
+  const skipped = lead?.qualification_status === 'needs_review'
 
   const term = search.toLowerCase()
   const shown = contacts.filter((c) => {
@@ -227,8 +231,14 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
             <div className="rounded-lg border border-line bg-surface"><ErrorState title="Could not load decision makers" message={dmError} onRetry={onRefresh} /></div>
           ) : dmLoading && contacts.length === 0 ? (
             <div role="status" className="flex items-center justify-center gap-2 rounded-lg border border-line bg-surface py-14 text-sm text-muted"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />Loading contacts</div>
+          ) : contacts.length === 0 && skipped ? (
+            <EmptyState icon={Users} title="Company needs review" description="Buyer lookup was skipped because Quarry could not confirm this company matched the request." />
+          ) : contacts.length === 0 && isRunning && lead?.people_status !== 'no_match' ? (
+            <EmptyState icon={Users} title="Looking for decision makers" description="This run is still in progress." />
+          ) : contacts.length === 0 && lead?.people_status === 'incomplete' ? (
+            <EmptyState icon={Users} title="Buyer lookup incomplete" description="Check the run details and your provider limits before trying again." />
           ) : contacts.length === 0 ? (
-            <div className="rounded-lg border border-line bg-surface"><EmptyState icon={Users} title="No contacts for this company" description="No decision makers were found for it in this run." /></div>
+            <div className="rounded-lg border border-line bg-surface"><EmptyState icon={Users} title="No contacts for this company" description="Quarry could not confirm a named person in a matching role at this company." /></div>
           ) : shown.length === 0 ? (
             <div className="rounded-lg border border-line bg-surface"><EmptyState title="No contacts match" description="Try clearing a filter." /></div>
           ) : (
@@ -264,6 +274,7 @@ export default function DecisionMakersPanel({ leads, dmDataMap, dmLoading, dmErr
                           <p className="mt-0.5 flex flex-wrap gap-x-3 text-xs">
                             {email ? <a href={`mailto:${email}`} className="break-all text-primary-700 hover:underline dark:text-primary-300">{email}</a> : <span className="text-muted">No email</span>}
                             <ExtLink href={c.linkedin_url}>LinkedIn</ExtLink>
+                            <Provenance provenance={c.provenance} field="title" label={c.name + "'s role"} />
                           </p>
                           {email && (
                             <p className="mt-1 flex flex-wrap items-center gap-1">

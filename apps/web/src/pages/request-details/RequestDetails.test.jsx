@@ -60,6 +60,53 @@ function renderPage(request, leads, { keepMock = false } = {}) {
 describe('RequestDetails', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('starts with qualified companies and keeps unconfirmed rows available separately', async () => {
+    const rows = makeLeads(2)
+    rows[0].qualification_status = 'needs_review'
+    rows[1].qualification_status = 'accepted'
+    renderPage({ status: 'Completed' }, rows)
+    const user = userEvent.setup()
+    const table = within(await screen.findByRole('table'))
+    expect(table.getByRole('checkbox', { name: 'Select Company 001' })).toBeInTheDocument()
+    const strip = within(screen.getByRole('list', { name: 'Run summary' }))
+    expect(strip.getByText('Qualified companies').closest('li')).toHaveTextContent('1')
+    expect(table.queryByRole('checkbox', { name: 'Select Company 000' })).toBeNull()
+    await user.click(screen.getByRole('tab', { name: /^All/ }))
+    expect(table.getByRole('checkbox', { name: 'Select Company 000' })).toBeInTheDocument()
+  })
+
+  it('opens a company with a decision maker and explains skipped research for review rows', async () => {
+    const rows = makeLeads(2)
+    rows[0].qualification_status = 'needs_review'
+    rows[1].qualification_status = 'accepted'
+    api.getDecisionMakers.mockResolvedValueOnce({ decision_makers: [
+      { id: 'person-2', lead_id: 'id-1', company_name: 'Company 001', name: 'Bo Two', title: 'CTO' },
+    ] })
+    renderPage({ status: 'Completed' }, rows)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Decision makers' }))
+    expect(await screen.findByText('Bo Two')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Company 000/ }))
+    expect(screen.getByText(/Buyer lookup was skipped/)).toBeInTheDocument()
+  })
+
+  it('explains an interrupted lookup without reporting no matching contacts', async () => {
+    const rows = makeLeads(1)
+    rows[0].people_status = 'incomplete'
+    renderPage({ status: 'Completed' }, rows)
+    await userEvent.setup().click(await screen.findByRole('tab', { name: 'Decision makers' }))
+    expect(await screen.findByText('Buyer lookup incomplete')).toBeInTheDocument()
+  })
+
+  it('shows how many decision makers were found when the lookup completed', async () => {
+    const rows = [{ company_name: 'Mill', qualification_status: 'accepted', decision_makers: [] }]
+    renderPage({ status: 'Completed', result_summary: {
+      outcome: 'complete', accepted: 1, requested: 1, research_mode: 'standard',
+      enrichment: { status: 'complete', completed: 1, total: 1, pending_stages: [] },
+    } }, rows)
+    expect(await screen.findByText(/No matching decision makers were confirmed/)).toBeInTheDocument()
+  })
+
   it('keeps same-name reviews separate and sends only the approved company to export', async () => {
     const rows = makeLeads(2).map((l) => ({ ...l, company_name: 'Twin' }))
     renderPage({ status: 'Completed', saved_companies: ['id-1'] }, rows)

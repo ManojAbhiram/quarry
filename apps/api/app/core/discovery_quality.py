@@ -5,14 +5,17 @@ from urllib.parse import unquote, urlsplit
 
 from app.core.utils import canonical_host
 
-_PUBLICATION_DOMAINS = {
+_NON_COMPANY_DOMAINS = {
     "arxiv.org", "doi.org", "researchgate.net", "semanticscholar.org",
     "sciencedirect.com", "springer.com", "ieee.org", "acm.org", "wiley.com",
-    "mdpi.com", "frontiersin.org", "ijecs.in", "wjaets.com",
+    "mdpi.com", "frontiersin.org", "ijecs.in", "wjaets.com", "inderscienceonline.com",
+    "indiatimes.com", "myworkdayjobs.com", "pinpointhq.com", "lever.co", "greenhouse.io",
+    "smartrecruiters.com", "ashbyhq.com", "jobs2web.com",
 }
 _CONTENT_PATH = re.compile(
     r"/(?:blog|blogs|news|articles?|journal|journals|papers?|white-?papers?|"
-    r"courses?|certifications?|training|academics|admissions|encyclopedia)(?:/|$)"
+    r"courses?|certifications?|training|academics|admissions|encyclopedia|careers?|jobs?|"
+    r"case-stud(?:y|ies)|customer-stor(?:y|ies)|success-stor(?:y|ies))(?:/|$)"
     r"|/article/view/|\.(?:pdf|docx?|pptx?)$",
     re.I,
 )
@@ -80,7 +83,8 @@ def is_non_company_page(url: str) -> bool:
         return True
     return (
         parsed.scheme not in {"http", "https"}
-        or any(host == domain or host.endswith(f".{domain}") for domain in _PUBLICATION_DOMAINS)
+        or bool(re.search(r"(?:^|\.)(?:careers?|jobs?|jobdetails|apply)\.", host))
+        or any(host == domain or host.endswith(f".{domain}") for domain in _NON_COMPANY_DOMAINS)
         or bool(_CONTENT_PATH.search(unquote(parsed.path).rstrip("/")))
     )
 
@@ -165,11 +169,16 @@ def _role_tokens(role: str) -> str:
         ("chief executive officer", "ceo"), ("chief technology officer", "cto"),
         ("chief financial officer", "cfo"), ("chief operating officer", "coo"),
         ("chief marketing officer", "cmo"), ("chief revenue officer", "cro"),
-        ("chief information officer", "cio"), ("vice president", "vp"),
+        ("chief information officer", "cio"), ("chief data officer", "cdo"),
+        ("chief ai officer", "caio"), ("chief artificial intelligence officer", "caio"),
+        ("vice president", "vp"),
         ("senior vp", "svp"), ("executive vp", "evp"), ("cofounder", "co founder"),
     ):
         role = re.sub(rf"\b{expanded}\b", short, role)
-    return re.sub(r"\b(vp|svp|evp|head|director) of ", r"\1 ", role)
+    role = re.sub(r"\b(vp|svp|evp|head|director|manager) of ", r"\1 ", role)
+    # "Operations Director" and "Director of Operations" describe the same function.
+    reverse = re.fullmatch(r"(.+) (head|director|manager|vp|svp|evp)", role)
+    return f"{reverse[2]} {reverse[1]}" if reverse else role
 
 
 def is_decision_maker_title(title: str, target_roles: list[str]) -> bool:

@@ -202,6 +202,8 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
         <p className="mb-3 text-sm text-muted">
           {({
             identity_unconfirmed: 'The company identity could not be confirmed from its website.',
+            buyer_fit_unconfirmed: 'The website did not show how this company would use the offering.',
+            not_a_buyer: 'The website did not match the target customer profile.',
             required_location_unconfirmed: 'The website evidence did not confirm the required location.',
             required_industry_unconfirmed: 'The website evidence did not confirm the required industry.',
             required_activity_unconfirmed: 'The website evidence did not confirm the required business activity.',
@@ -219,7 +221,7 @@ export default function LeadDrawer({ lead, requestId, flags, onToggleFlag, onClo
 
       {lead.match_explanation && (
         <Section title="Why it matches">
-          <p className="text-sm text-ink break-words">{lead.match_explanation}<Provenance provenance={prov} field="activity" label="the business activity" /></p>
+          <p className="text-sm text-ink break-words">{lead.match_explanation}<Provenance provenance={prov} field={['buyer_fit', 'activity']} label="the business activity" /></p>
         </Section>
       )}
 

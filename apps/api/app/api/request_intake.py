@@ -1,4 +1,3 @@
-import asyncio
 import csv
 import io
 import logging
@@ -41,25 +40,25 @@ async def run_parallel_pipelines(
     user_id: str,
     serper_api_key: str,
 ) -> None:
-    """Run lead generation and competitor pipelines in true parallel."""
-    logger.info("Starting parallel pipelines for request_id=%s", request_id)
+    """Give buyers first use of the shared provider budget before optional competitor research."""
+    logger.info("Starting deep research for request_id=%s", request_id)
     dimensions = pipeline_payload.get("icp_dimensions") or {}
-
-    async def competitors():
-        with usage.stage("competitors"):
-            await competitor_svc.run_competitor_pipeline(request_id, product_desc, user_id)
 
     try:
         with serper.search_location(dimensions.get("search_country"), dimensions.get("search_language")):
             async with usage.tracked(user_id, request_id):
-                await asyncio.gather(
-                    run_pipeline_background(request_id, pipeline_payload, user_id),
-                    competitors(),
-                    return_exceptions=True,
-                )
-        logger.info("Parallel pipelines completed for request_id=%s", request_id)
+                await run_pipeline_background(request_id, pipeline_payload, user_id)
+                saved = await get_request_by_id(request_id, user_id)
+                if not saved or saved.get("status") != "Completed" or usage.budget_exhausted():
+                    return
+                reasons = (saved.get("result_summary") or {}).get("reason_codes") or []
+                if {"provider_rate_limited", "provider_credentials", "budget_exhausted"}.intersection(reasons):
+                    return
+                with usage.stage("competitors"):
+                    await competitor_svc.run_competitor_pipeline(request_id, product_desc, user_id)
+        logger.info("Deep research completed for request_id=%s", request_id)
     except Exception as exc:
-        logger.error("Parallel pipelines failed for request_id=%s: %s", request_id, exc, exc_info=True)
+        logger.error("Deep research failed for request_id=%s: %s", request_id, type(exc).__name__)
 
 async def _launch_durable(
     user_id: str, request_id: str, kind: str, payload: dict,

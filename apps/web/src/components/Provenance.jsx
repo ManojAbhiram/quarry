@@ -8,6 +8,7 @@ import WebsiteLink from './WebsiteLink'
 const METHODS = {
   page_scrape: 'Read from the company page',
   linkedin_search: 'Found through a LinkedIn search',
+  company_search: 'Found through a search of the company website',
   market_signals: 'Found through funding and hiring searches',
   site_probe: 'Detected from the website',
   organization_metadata: 'Read from organization metadata',

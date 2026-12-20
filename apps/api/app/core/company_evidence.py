@@ -81,6 +81,15 @@ def supports_current_employer(company: str, title: str, headline: str, snippet: 
     employer, role = re.escape(words(company)), re.escape(words(title))
     if not employer or not role:
         return False
+    # A stale headline can still look current after a profile snippet records a departure.
+    evidence = words(f"{headline} {snippet}".replace("@", " at "))
+    job = rf"{role} (?:(?:at|for|with|of) )?{employer}"
+    if re.search(rf"\b(?:(?:former|ex|previously|was) {job}|(?:previously at|was at|left) {employer})\b", evidence):
+        return False
+    for part in re.split(r"[\n;•]|(?<=[.!?])\s+", snippet):
+        if (re.search(r"\b(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}\b", part)
+                and re.search(rf"\b{job}\b", words(part.replace("@", " at ")))):
+            return False
     # Preserve short fields so a role and employer in unrelated job descriptions cannot join.
     for part in re.split(r"[\n;•]|(?<=[.!?])\s+", f"{headline}\n{snippet}"):
         normalized = words(part.replace("@", " at "))

@@ -124,6 +124,7 @@ export function filterLeads(leads, filters, lists, subTab, signalsByDomain) {
       const excluded = lists.excluded.includes(key)
       const valid = lists.valid.includes(key)
       const invalid = lists.invalid.includes(key)
+      if (subTab === 'Qualified') return lead.qualification_status === 'accepted'
       if (subTab === 'Recommended') return !saved && !excluded && !valid && !invalid
       if (subTab === 'Pending') return !excluded && !valid && !invalid && !lead.rejected_at
       if (subTab === 'Saved') return saved

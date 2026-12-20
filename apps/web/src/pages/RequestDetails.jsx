@@ -110,8 +110,6 @@ function RunResults({ id }) {
       const results = await getResults(id)
       setData(results)
       if (Array.isArray(results?.competitors)) setCompetitorsData(results.competitors.map(normalizeCompetitor))
-      const first = results?.leads?.[0]
-      if (first) setDmCompany((current) => current || leadKey(first))
     } catch (err) {
       console.error('Failed to fetch results:', err)
       setError(loadErrorFrom(err))
@@ -200,7 +198,7 @@ function RunResults({ id }) {
   }, [id])
 
   const showDecisionMakers = (company) => {
-    if (company) setDmCompany(company)
+    setDmCompany(company || null)
     closeLead()
     setActiveTab('decision_makers')
     fetchDecisionMakers()
@@ -272,7 +270,8 @@ function RunResults({ id }) {
     content = (
       <Reveal>
         <RunHeader request={runRequest} mode={mode} runState={runState} leads={leads} isDirect={isDirect} onEdit={goEdit} detailsOpen={detailsOpen} onToggleDetails={() => setDetailsOpen(!detailsOpen)} />
-        <RunBanner runState={runState} request={runRequest} leadCount={leads.length} onEdit={goEdit} />
+        <RunBanner runState={runState} request={runRequest} leadCount={leads.length}
+          buyerCount={leads.filter((lead) => lead.contact_name || lead.decision_makers?.length).length} onEdit={goEdit} />
         {detailsOpen && !isDirect && <RunDetailsPanel icpDimensions={currentRequest.icp_dimensions} queries={data?.queries || []} onClose={() => setDetailsOpen(false)} />}
 
         {(runState !== 'failed' || leads.length > 0) && (

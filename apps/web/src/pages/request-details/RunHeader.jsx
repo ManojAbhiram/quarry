@@ -35,7 +35,8 @@ export default function RunHeader({ request, mode, runState, leads = [], isDirec
   const status = runState === 'partial' ? 'partial' : String(request.status || '').toLowerCase() === 'active' ? 'running' : request.status
   const glow = GLOW[String(status || '').toLowerCase()]
   const meta = [request.business_type, request.location].filter(Boolean)
-  const stats = summarize(leads)
+  const reviewed = leads.some((lead) => lead.qualification_status === 'needs_review')
+  const stats = summarize(leads.filter((lead) => lead.qualification_status !== 'needs_review'))
   return (
     <header className="mb-3">
       <div data-reveal>
@@ -83,7 +84,7 @@ export default function RunHeader({ request, mode, runState, leads = [], isDirec
       </div>
       </div>
       <ul aria-label="Run summary" className={clsx('mt-2 grid divide-x divide-line rounded-xl border border-line bg-surface', mode === 'quick' ? 'grid-cols-2' : 'grid-cols-3')}>
-        <StatCard icon={Building2} label="Companies" value={stats.companies} hint="found by this run" />
+        <StatCard icon={Building2} label={reviewed ? (isDirect ? 'Resolved companies' : 'Qualified companies') : 'Companies'} value={stats.companies} hint="found by this run" />
         {mode !== 'quick' && <StatCard icon={Users} label="Contacts" value={stats.contacts} hint={stats.companies > 0 ? 'companies with a named buyer' : undefined} />}
         <StatCard icon={Gauge} label="Average match" value={stats.average} hint={stats.average != null ? 'out of 100' : 'no match scores yet'} />
       </ul>
@@ -101,7 +102,7 @@ const RUN_REASONS = {
   budget_exhausted: 'The run reached its provider budget.',
 }
 
-export function RunBanner({ runState, request, leadCount, onEdit }) {
+export function RunBanner({ runState, request, leadCount, buyerCount, onEdit }) {
   const summary = request?.result_summary
   if (summary) {
     const { outcome, accepted, requested, needs_review: review, reason_codes: codes = [], enrichment } = summary
@@ -122,6 +123,8 @@ export function RunBanner({ runState, request, leadCount, onEdit }) {
             : `Enrichment finished for ${enrichment.completed} of ${enrichment.total} companies.`}
           {enrichment.status === 'partial' && enrichment.pending_stages?.length > 0 &&
             ` Incomplete stages include ${enrichment.pending_stages.map((stage) => stage.replaceAll('_', ' ')).join(', ')}.`}
+          {enrichment.status === 'complete' && accepted > 0 && buyerCount === 0 &&
+            ' No matching decision makers were confirmed.'}
         </p>}
         {(failed || outcome === 'empty') && <Button variant="secondary" size="sm" className="mt-2" onClick={onEdit}>Edit request</Button>}
       </div>

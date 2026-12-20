@@ -120,7 +120,9 @@ async def insert_decision_maker_if_new(lead_id: str, dm_data: dict, fallback_sou
         return
     linkedin_url = dm_data.get("linkedin_url") or dm_data.get("url") or ""
     for existing in await get_decision_makers_for_lead(lead_id):
-        if existing.get("linkedin_url") == linkedin_url:
+        if linkedin_url and existing.get("linkedin_url") == linkedin_url:
+            return
+        if not linkedin_url and (existing.get("name") or "").casefold() == dm_data["name"].casefold():
             return
     await _dms.insert({
         "lead_id": lead_id,

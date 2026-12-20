@@ -82,7 +82,7 @@ def clean_company_name(name: str) -> str:
         r"\bpvt\b\.?", r"\bltd\b\.?", r"\binc\b\.?",
         r"\bllc\b\.?", r"\bco\b\.?", r"\bcorp\b(oration)?\.?"
     ]
-    cleaned = name
+    cleaned = re.sub(r"(?:\s+|,\s*)(?:private\s+limited|limited|incorporated)\.?$", "", name.strip(), flags=re.I)
     for suff in suffixes:
         cleaned = re.sub(suff, "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned)

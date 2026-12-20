@@ -31,7 +31,11 @@ const GROWTH = [{ value: 'All', label: 'Any growth' }, { value: '+10%+', label: 
 /** The companies in a run: list tabs, search and filters, the results table in pages of 25, and bulk actions. */
 export default function CompaniesTab({ leads, lists, manualAdds, onManualChange, onToggleFlag, onBulkMark, onOpen, onEdit, onViewDecisionMakers, runState, requestId, isDirect, globalSearch }) {
   const [filters, setFilters] = useState(defaultFilters)
-  const [subTab, setSubTab] = useState('All')
+  const [selectedTab, setSelectedTab] = useState(null)
+  const qualified = leads.filter((lead) => lead.qualification_status === 'accepted').length
+  const mixed = qualified > 0 && leads.some((lead) => lead.qualification_status === 'needs_review')
+  const tabs = mixed ? ['Qualified', ...SUB_TABS] : SUB_TABS
+  const subTab = tabs.includes(selectedTab) ? selectedTab : tabs[0]
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState(() => new Set())
@@ -67,7 +71,7 @@ export default function CompaniesTab({ leads, lists, manualAdds, onManualChange,
 
   const approved = leads.filter((l) => lists.valid.includes(leadKey(l)) && !lists.excluded.includes(leadKey(l)) && !l.rejected_at)
   const pending = filterLeads(leads, defaultFilters, lists, 'Pending').length
-  const counts = { All: leads.length, Pending: pending, Saved: lists.saved.length, Excluded: lists.excluded.length, Valid: approved.length, Invalid: lists.invalid.length, 'Manual Adds': manualAdds.length }
+  const counts = { Qualified: qualified, All: leads.length, Pending: pending, Saved: lists.saved.length, Excluded: lists.excluded.length, Valid: approved.length, Invalid: lists.invalid.length, 'Manual Adds': manualAdds.length }
 
   const toggleSelect = (name) => setSelected((prev) => { const next = new Set(prev); next.has(name) ? next.delete(name) : next.add(name); return next })
   const toggleAll = (on) => setSelected((prev) => { const next = new Set(prev); visible.forEach((l) => (on ? next.add(leadKey(l)) : next.delete(leadKey(l)))); return next })
@@ -138,8 +142,8 @@ export default function CompaniesTab({ leads, lists, manualAdds, onManualChange,
         layoutId="company-lists-underline"
         size="sm"
         active={subTab}
-        onSelect={(tab) => { resetPage(); setSubTab(tab) }}
-        tabs={SUB_TABS.map((tab) => ({ id: tab, label: SUB_LABEL[tab] || tab, count: counts[tab] }))}
+        onSelect={(tab) => { resetPage(); setSelectedTab(tab) }}
+        tabs={tabs.map((tab) => ({ id: tab, label: tab === 'Qualified' && isDirect ? 'Resolved' : SUB_LABEL[tab] || tab, count: counts[tab] }))}
       />
 
       {subTab !== 'Manual Adds' && !empty && (

@@ -72,25 +72,25 @@ async def test_restart_preserves_batches_and_completed_stages(monkeypatch, reque
     scrape = leads._scrape_and_extract
 
     async def interruption(items, *args):
-        if len(items) == 1:
+        if any(item["title"] == "Company 10" for item in items):
             raise asyncio.CancelledError
         return await scrape(items, *args)
 
     monkeypatch.setattr(leads, "_scrape_and_extract", interruption)
     with pytest.raises(asyncio.CancelledError):
         await leads.run_lead_pipeline(request_id, payload)
-    assert len(await TABLES["leads"].find()) == 10
+    assert len(await TABLES["leads"].find()) == 9
     monkeypatch.setattr(leads, "_scrape_and_extract", scrape)
     people = AsyncMock()
     monkeypatch.setattr(leads, "_enrich_leads_with_decision_makers", people)
     monkeypatch.setattr(leads, "_verify_lead_emails", AsyncMock(side_effect=asyncio.CancelledError))
     with pytest.raises(asyncio.CancelledError):
         await leads.run_lead_pipeline(request_id, payload)
-    assert people.await_count == 2
+    assert people.await_count == 4
     email = AsyncMock()
     monkeypatch.setattr(leads, "_verify_lead_emails", email)
     await leads.run_lead_pipeline(request_id, payload)
-    assert people.await_count == 2 and email.await_count == 2
+    assert people.await_count == 4 and email.await_count == 2
     assert len(await TABLES["leads"].find()) == 11
     result = (await TABLES["requests"].get(_id=request_id))["result_summary"]
     assert result["enrichment"] == {"completed": 11, "total": 11, "pending_stages": [], "status": "complete"}

@@ -376,6 +376,9 @@ async def get_normalized_leads_for_request(
             "match_explanation": enrichment.get("match_explanation") if enrichment else None,
             "signals": enrichment.get("signals") if enrichment else [],
             "decision_makers": dms,
+            **({"people_status": (
+                "found" if dms else "no_match" if "people" in nl["completed_stages"] else "incomplete"
+            )} if "completed_stages" in nl else {}),
             "intent_score": nl.get("intent_score"),
             "intent_band": nl.get("intent_band"),
             "band_emoji": nl.get("band_emoji"),
@@ -390,4 +393,5 @@ async def get_normalized_leads_for_request(
             "serper_queries_used": nl.get("serper_queries_used", 0),
         })
 
-    return combined
+    # A high, unverified model score must not displace qualified companies.
+    return sorted(combined, key=lambda row: row.get("qualification_status") == "needs_review")

@@ -209,7 +209,14 @@ def _extract_json_ld(soup: BeautifulSoup, *, organizations_only: bool = False) -
                 if not any(t in schema_type for t in TARGET_TYPES):
                     continue
 
-                result.setdefault("company_name", item.get("legalName") or item.get("name"))
+                if organizations_only and result.get("company_name"):
+                    # Never borrow the address or URL of another entity in the graph.
+                    continue
+                # People generally list the trading name as their employer.
+                brand, legal = item.get("name"), item.get("legalName")
+                if organizations_only and not (brand or legal):
+                    continue
+                result.setdefault("company_name", (brand or legal) if organizations_only else (legal or brand))
 
                 # Only use description if it's substantive
                 desc = item.get("description", "")
@@ -229,14 +236,17 @@ def _extract_json_ld(soup: BeautifulSoup, *, organizations_only: bool = False) -
 
                 addr = item.get("address", {})
                 if isinstance(addr, dict):
+                    country = addr.get("addressCountry")
+                    if isinstance(country, dict):
+                        country = country.get("name")
                     parts = [
                         addr.get("streetAddress", ""),
                         addr.get("addressLocality", ""),
                         addr.get("addressRegion", ""),
                         addr.get("postalCode", ""),
-                        addr.get("addressCountry", ""),
+                        country,
                     ]
-                    address_str = ", ".join(p for p in parts if p)
+                    address_str = ", ".join(str(p) for p in parts if p and isinstance(p, (str, int)))
                     if address_str:
                         result.setdefault("location", address_str)
 
@@ -400,13 +410,22 @@ def _extract_headings_with_context(soup: BeautifulSoup, max_chars: int = 3000) -
     The caller assembles multiple pages and prioritises contact/about pages first.
     """
     sections: list[str] = []
+    seen: set[str] = set()
     total = 0
     for tag in soup.find_all(["h1", "h2", "h3", "p", "li", "address", "span", "td"]):
         if total >= max_chars:
             break
         text = tag.get_text(separator=" ", strip=True)
-        if not text or len(text) < 4:
+        if not text or len(text) < 4 or text in seen:
             continue
+        if tag.name == "li" and tag.find("a") and not tag.find("p"):
+            # Large menus often sit outside <nav> and precede the entire article.
+            links = tag.find_all("a")
+            if sum(len(a.get_text(" ", strip=True)) for a in links) >= len(text) * 0.8:
+                continue
+        if tag.name == "span" and tag.find_parent(["h1", "h2", "h3", "p", "li", "address", "td"]):
+            continue
+        seen.add(text)
         prefix = "## " if tag.name in ("h1", "h2", "h3") else ""
         line = f"{prefix}{text}"
         sections.append(line)
@@ -463,7 +482,10 @@ def _clean_html(html: str) -> tuple[str, dict]:
     for tag in soup(_STRIP_TAGS):
         tag.decompose()
 
-    text = _extract_headings_with_context(soup)
+    main = soup.find("main") or soup.find(attrs={"role": "main"})
+    text = _extract_headings_with_context(main or soup)
+    if main and len(text) < 80:
+        text = _extract_headings_with_context(soup)
 
     # Secondary regex pass on reduced text only for fields still missing after full scan
     if "contact_email" not in structured:
@@ -497,7 +519,7 @@ def _discover_subpages(
     Weighted scoring — contact/about score highest, careers/jobs excluded.
     Returns pages sorted by descending score (most valuable first).
     """
-    if not html or not isinstance(html, str):
+    if not isinstance(html, str) or (not html and not (evidence and preferred_url)):
         return []
     try:
         soup = BeautifulSoup(html, "html.parser")
@@ -645,7 +667,11 @@ async def scrape_url_with_discovery(
         # ── Homepage ──────────────────────────────────────────────────────────
         homepage_html, homepage_url = await _fetch_with_retry(client, url, retries=1, timeout=8)
         if not homepage_html:
-            return "", {}
+            if not evidence or not preferred_url or homepage_only:
+                return "", {}
+            # A public result page may still be readable. _discover_subpages
+            # copies only the same-host path onto the original guarded origin.
+            homepage_url = url
 
         # Playwright fallback for JS-heavy pages
         if not evidence and ENABLE_PLAYWRIGHT and len(homepage_html.strip()) < 1500:
@@ -676,6 +702,8 @@ async def scrape_url_with_discovery(
                 not org_url or (isinstance(org_url, str) and canonical_host(urljoin(page_url, org_url)) == canonical_host(page_url))
             ):
                 entry["company_name"] = structured["company_name"]
+                if org_url and structured.get("location"):
+                    entry["location"] = structured["location"]
             elif site_name := _extract_meta_tags(soup).get("company_name"):
                 entry["company_name"] = site_name
             if soup.title:
@@ -685,7 +713,8 @@ async def scrape_url_with_discovery(
             source_url = urlparse(page_url)._replace(params="", query="", fragment="").geturl()
             evidence_pages.append({"url": source_url, "text": text, "structured": entry})
 
-        record_evidence(homepage_url, homepage_html, homepage_text)
+        if homepage_html:
+            record_evidence(homepage_url, homepage_html, homepage_text)
 
         async def _fetch_sub(sub_url: str) -> tuple[str, str, dict]:
             html, final_url = await _fetch_with_retry(client, sub_url, retries=0, timeout=6)
