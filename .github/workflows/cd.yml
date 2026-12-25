@@ -10,12 +10,19 @@ on:
 permissions: {}
 
 jobs:
-  publish:
+  build:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -24,9 +31,10 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      - name: Publish commit-tagged images
+      - name: Build, smoke test and push native images
         env:
           COMMIT: ${{ github.event.workflow_run.head_sha }}
+          ARCH: ${{ matrix.arch }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -39,6 +47,28 @@ jobs:
           curl --fail --silent --show-error --retry 5 --retry-all-errors http://127.0.0.1:8080/ > /dev/null
           for service in api web; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
-            docker tag "quarry-smoke-$service" "$image:$COMMIT"
-            docker push "$image:$COMMIT"
+            docker tag "quarry-smoke-$service" "$image:$COMMIT-$ARCH"
+            docker push "$image:$COMMIT-$ARCH"
+          done
+
+  # The production poller waits for this exact job name before pulling by digest.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Publish and verify multi-platform commit tags
+        env:
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          for service in api web; do
+            tag="ghcr.io/${GITHUB_REPOSITORY,,}-$service:$COMMIT"
+            docker buildx imagetools create --tag "$tag" "$tag-amd64" "$tag-arm64"
+            docker buildx imagetools inspect --raw "$tag" |
+              jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
           done

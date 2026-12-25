@@ -1,8 +1,13 @@
 # Quarry production runbook
 
 Quarry runs on an Oracle Cloud VM as the `quarry` Docker Compose project. The VM
-builds the images from GitHub's published `main` branch. The web container serves
+can pull published images or build from GitHub's `main` branch. The web container serves
 the UI and proxies `/api` to the API. SQLite is on the `quarry_quarry-data` volume.
+
+For the Hyderabad Ampere migration, see the [Quarry Resource Manager stack](../deploy/oci/README.md).
+The replacement Micro runs x86-64 on the original production disk. It has
+1 GB of RAM and 4 GiB of swap. The Arm host needs a compatible Ubuntu image
+and native containers.
 
 ## 1. Connect to the production VM
 
@@ -39,6 +44,15 @@ production checkout.
 Stage your changed files, commit, and push your branch. Merge the PR into
 `main`. After CI passes for a push to `main`, CD builds and publishes the API
 and web images to GitHub Container Registry with the full commit SHA as the tag.
+The dual-platform workflow smoke-tests each service on native AMD64 and Arm64
+runners. Before using a release on Ampere, confirm both images list `linux/arm64`.
+Older releases can be AMD64-only.
+
+```bash
+for service in api web; do
+  docker buildx imagetools inspect "ghcr.io/manojabhiram/quarry-$service:$(git rev-parse origin/main)"
+done
+```
 
 ### Enable automatic rollout to OCI
 
